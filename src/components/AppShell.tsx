@@ -1,0 +1,191 @@
+import { useState } from 'react';
+import { NavLink, Outlet, useLocation } from 'react-router-dom';
+import { useCRM } from '../context/CRMContext';
+import {
+  LayoutDashboard, Users, Calendar, Handshake, Kanban,
+  Phone, Megaphone, Zap, BarChart3, DollarSign, Settings,
+  Menu, X, LogOut, ChevronLeft, ShieldCheck,
+} from 'lucide-react';
+
+const navItems = [
+  { path: '/', icon: LayoutDashboard, label: 'Dashboard' },
+  { path: '/leads', icon: Users, label: 'Leads' },
+  { path: '/meetings', icon: Calendar, label: 'Meetings' },
+  { path: '/deals', icon: Handshake, label: 'Deals' },
+  { path: '/pipeline', icon: Kanban, label: 'Pipeline' },
+  { path: '/calls', icon: Phone, label: 'Calls' },
+  { path: '/campaigns', icon: Megaphone, label: 'Campaigns' },
+  { path: '/automation', icon: Zap, label: 'Automation' },
+  { path: '/analytics', icon: BarChart3, label: 'Analytics' },
+  { path: '/costs', icon: DollarSign, label: 'Costs & Usage' },
+  { path: '/settings', icon: Settings, label: 'Settings' },
+];
+
+export default function AppShell() {
+  const { dispatch, state } = useCRM();
+  const location = useLocation();
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const currentPage = navItems.find(item => {
+    if (item.path === '/') return location.pathname === '/';
+    return location.pathname.startsWith(item.path);
+  });
+
+  return (
+    <div className="flex h-screen bg-[#F5F6F4] overflow-hidden text-[#171C19]">
+      {/* Desktop Sidebar */}
+      <aside className={`hidden lg:flex flex-col bg-white border-r border-[#E8ECE8] transition-all duration-200 ease-out ${
+        sidebarOpen ? 'w-64' : 'w-[72px]'
+      }`}>
+        {/* Logo */}
+        <div className={`flex items-center h-16 px-4 border-b border-[#EDF0ED] ${sidebarOpen ? 'justify-between' : 'justify-center'}`}>
+          {sidebarOpen ? (
+            <>
+              <div className="flex items-center gap-3">
+                <div className="w-8 h-8 rounded-lg bg-[#087F5B] flex items-center justify-center flex-shrink-0 shadow-[0_1px_3px_rgba(8,127,91,0.3)]">
+                  <span className="text-sm font-bold text-white tracking-wide">O</span>
+                </div>
+                <div>
+                  <span className="text-sm font-semibold text-[#171C19] tracking-tight block">Olioceta CRM</span>
+                  <span className="text-[10px] text-[#737B75] block truncate max-w-[120px]">{state.settings.businessName}</span>
+                </div>
+              </div>
+              <button
+                onClick={() => setSidebarOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-[#F5F6F4] text-[#737B75] hover:text-[#171C19] transition-colors cursor-pointer"
+                title="Collapse Sidebar"
+              >
+                <ChevronLeft size={16} />
+              </button>
+            </>
+          ) : (
+            <button
+              onClick={() => setSidebarOpen(true)}
+              className="p-1.5 rounded-lg hover:bg-[#F5F6F4] text-[#737B75] hover:text-[#171C19] transition-colors cursor-pointer"
+              title="Expand Sidebar"
+            >
+              <Menu size={18} />
+            </button>
+          )}
+        </div>
+
+        {/* Nav list */}
+        <nav className="flex-1 py-3 px-3 overflow-y-auto space-y-0.5">
+          {navItems.map(item => (
+            <NavLink
+              key={item.path}
+              to={item.path}
+              end={item.path === '/'}
+              className={({ isActive }) =>
+                `flex items-center gap-3 rounded-lg transition-all duration-150 ${
+                  sidebarOpen ? 'px-3 py-2' : 'px-0 py-2 justify-center'
+                } ${
+                  isActive
+                    ? 'bg-[#EAF5EF] text-[#075C46] font-semibold shadow-xs'
+                    : 'text-[#737B75] hover:bg-[#F5F6F4] hover:text-[#171C19]'
+                }`
+              }
+              title={!sidebarOpen ? item.label : undefined}
+            >
+              <item.icon size={18} className="flex-shrink-0" />
+              {sidebarOpen && <span className="text-xs truncate">{item.label}</span>}
+            </NavLink>
+          ))}
+        </nav>
+
+        {/* Logout */}
+        <div className="p-3 border-t border-[#EDF0ED]">
+          <button
+            onClick={() => dispatch({ type: 'LOGOUT' })}
+            className={`flex items-center gap-3 w-full rounded-lg px-3 py-2 text-[#737B75] hover:bg-[#F5F6F4] hover:text-[#171C19] transition-colors cursor-pointer text-xs ${
+              !sidebarOpen ? 'justify-center px-0' : ''
+            }`}
+            title="Sign Out"
+          >
+            <LogOut size={16} />
+            {sidebarOpen && <span>Sign Out</span>}
+          </button>
+        </div>
+      </aside>
+
+      {/* Mobile Menu Drawer */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden" onClick={() => setMobileMenuOpen(false)}>
+          <div className="absolute inset-0 bg-black/30 backdrop-blur-xs" />
+          <aside className="absolute left-0 top-0 bottom-0 w-72 bg-white shadow-xl border-r border-[#E8ECE8]" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center justify-between h-16 px-4 border-b border-[#EDF0ED]">
+              <div className="flex items-center gap-3">
+                <div className="w-8 h-8 rounded-lg bg-[#087F5B] flex items-center justify-center">
+                  <span className="text-sm font-bold text-white">O</span>
+                </div>
+                <span className="text-sm font-semibold text-[#171C19]">Olioceta CRM</span>
+              </div>
+              <button onClick={() => setMobileMenuOpen(false)} className="p-1.5 rounded-lg hover:bg-[#F5F6F4] text-[#737B75] cursor-pointer">
+                <X size={18} />
+              </button>
+            </div>
+            <nav className="py-3 px-3 space-y-0.5">
+              {navItems.map(item => (
+                <NavLink
+                  key={item.path}
+                  to={item.path}
+                  end={item.path === '/'}
+                  onClick={() => setMobileMenuOpen(false)}
+                  className={({ isActive }) =>
+                    `flex items-center gap-3 px-3 py-2 rounded-lg text-xs transition-colors ${
+                      isActive ? 'bg-[#EAF5EF] text-[#075C46] font-semibold' : 'text-[#737B75] hover:bg-[#F5F6F4]'
+                    }`
+                  }
+                >
+                  <item.icon size={18} />
+                  <span>{item.label}</span>
+                </NavLink>
+              ))}
+            </nav>
+            <div className="p-3 border-t border-[#EDF0ED]">
+              <button
+                onClick={() => { dispatch({ type: 'LOGOUT' }); setMobileMenuOpen(false); }}
+                className="flex items-center gap-3 w-full px-3 py-2 rounded-lg text-[#737B75] hover:bg-[#F5F6F4] text-xs cursor-pointer"
+              >
+                <LogOut size={16} />
+                <span>Sign Out</span>
+              </button>
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {/* Main Content Area */}
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Top bar */}
+        <header className="h-14 bg-white/80 backdrop-blur-md border-b border-[#E8ECE8] flex items-center justify-between px-4 lg:px-6 flex-shrink-0 sticky top-0 z-30">
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => setMobileMenuOpen(true)}
+              className="lg:hidden p-1.5 rounded-lg hover:bg-[#F5F6F4] text-[#737B75] cursor-pointer"
+            >
+              <Menu size={18} />
+            </button>
+            <h1 className="text-sm font-semibold text-[#171C19] tracking-tight">
+              {currentPage?.label || 'Dashboard'}
+            </h1>
+          </div>
+          <div className="flex items-center gap-2.5">
+            <span className="hidden sm:inline-flex items-center gap-1.5 text-[11px] text-[#737B75] bg-[#F5F6F4] border border-[#E8ECE8] px-2.5 py-1 rounded-full font-medium">
+              <ShieldCheck size={12} className="text-[#087F5B]" />
+              Demo Environment
+            </span>
+          </div>
+        </header>
+
+        {/* Page Container */}
+        <main className="flex-1 overflow-y-auto">
+          <div className="p-4 lg:p-6 max-w-[1400px] mx-auto">
+            <Outlet />
+          </div>
+        </main>
+      </div>
+    </div>
+  );
+}
