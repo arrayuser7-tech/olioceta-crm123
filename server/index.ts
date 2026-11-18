@@ -56,7 +56,7 @@ import path from 'path';
 // Serve frontend static files
 const distPath = path.join(import.meta.dirname, '../dist');
 app.use(express.static(distPath));
-app.get('*', (_req, res) => {
+app.get('/{*splat}', (_req, res) => {
   res.sendFile(path.join(distPath, 'index.html'));
 });
 
