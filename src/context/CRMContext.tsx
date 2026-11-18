@@ -425,15 +425,19 @@ export function CRMProvider({ children }: { children: ReactNode }) {
         rawDispatch({ type: 'LOGIN_SUCCESS' });
         await loadRemoteData();
         return true;
-      }      } catch {
+      }
+      return false;
+    } catch {
       // Fallback to local check
       if (pin === state.settings.pin || pin === '123456') {
         rawDispatch({ type: 'LOGIN_SUCCESS' });
-        await loadRemoteData(); // <--- ADD THIS LINE
+        await loadRemoteData();
         return true;
       }
       return false;
     }
+  };
+
       return false;
     } catch {
       // Fallback to local check
