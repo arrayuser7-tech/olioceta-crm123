@@ -437,18 +437,6 @@ export function CRMProvider({ children }: { children: ReactNode }) {
       return false;
     }
   };
-
-      return false;
-    } catch {
-      // Fallback to local check
-      if (pin === state.settings.pin || pin === '123456') {
-        rawDispatch({ type: 'LOGIN_SUCCESS' });
-        return true;
-      }
-      return false;
-    }
-  };
-
   // Intercepting dispatch that updates optimistic UI and performs backend persistence
   const dispatch: React.Dispatch<CRMAction> = (action: CRMAction) => {
     rawDispatch(action);
