@@ -51,6 +51,15 @@ app.use('/api', messagesRoutes);
 app.use('/api', (_req, res) => {
   res.status(404).json({ error: 'Not Found', message: 'API endpoint does not exist.' });
 });
+import path from 'path';
+
+// Serve frontend static files
+const distPath = path.join(import.meta.dirname, '../dist');
+app.use(express.static(distPath));
+app.get('*', (_req, res) => {
+  res.sendFile(path.join(distPath, 'index.html'));
+});
+
 
 // Start background outbox dispatcher for Make.com webhook delivery
 outboxDispatcher.start(2500);
