@@ -14,19 +14,17 @@ import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { StatusBadge, Toast, Modal } from '@/components/ui';
 import {
-  GripVertical, User, ArrowRight, ChevronDown, BarChart3, TrendingUp,
-  Clock, Phone, Calendar, Handshake, CheckCircle2, History, Sparkles,
-  MapPin, Check,
+  GripVertical, History, Check, ArrowRight, Sparkles,
 } from 'lucide-react';
 import { useCRM } from '@/context/CRMContext';
-import type { Lead, PipelineStage, Appointment, Deal } from '@/types';
+import type { Lead, PipelineStage } from '@/types';
 
 // ─── Stage definitions ───
 const STAGES: { key: PipelineStage; label: string; borderColor: string; pillColor: string }[] = [
-  { key: 'leads',          label: 'Leads',          borderColor: 'border-t-[#9AA19B]',  pillColor: 'bg-[#F5F6F4] text-[#737B75]' },
-  { key: 'contacted',      label: 'Contacted',      borderColor: 'border-t-[#4778A8]',  pillColor: 'bg-[#EEF3F8] text-[#4778A8]' },
+  { key: 'leads',          label: 'Leads',          borderColor: 'border-t-[#737B75]',  pillColor: 'bg-[#F5F6F4] text-[#737B75]' },
+  { key: 'contacted',      label: 'Contacted',      borderColor: 'border-t-[#2C6291]',  pillColor: 'bg-[#EEF3F8] text-[#2C6291]' },
   { key: 'responded',      label: 'Responded',      borderColor: 'border-t-[#B7791F]',  pillColor: 'bg-[#FBF4E8] text-[#B7791F]' },
-  { key: 'follow_up',      label: 'Follow-up',      borderColor: 'border-t-[#737B75]',  pillColor: 'bg-[#F5F6F4] text-[#171C19]' },
+  { key: 'follow_up',      label: 'Follow-up',      borderColor: 'border-t-[#525B55]',  pillColor: 'bg-[#F5F6F4] text-[#171C19]' },
   { key: 'meeting_booked', label: 'Meeting Booked', borderColor: 'border-t-[#087F5B]',  pillColor: 'bg-[#EAF5EF] text-[#075C46]' },
   { key: 'deal_won',       label: 'Deal Won',       borderColor: 'border-t-[#16865D]',  pillColor: 'bg-[#EAF5EF] text-[#087F5B]' },
 ];
@@ -71,16 +69,16 @@ function LeadCardContent({ lead, stageKey, isDragging, onClick }: CardProps) {
   return (
     <div
       onClick={onClick}
-      className={`rounded-xl border transition-all cursor-pointer p-3.5 select-none ${
+      className={`rounded-xl transition-all cursor-pointer p-3.5 select-none ${
         isDragging
-          ? 'shadow-xl rotate-1 scale-102 bg-white border-[#087F5B]'
+          ? 'shadow-2xl rotate-1 scale-102 bg-white border-2 border-[#087F5B]'
           : isCurrent
-          ? 'bg-white border-[#E8ECE8] shadow-[0_1px_3px_rgba(23,28,25,0.03)] hover:border-[#087F5B]/50'
-          : 'bg-[#F5F6F4]/60 border-[#EDF0ED] opacity-75 hover:opacity-100 hover:border-[#E8ECE8]'
+          ? 'bg-white border-2 border-[#CCD3CC] shadow-xs hover:border-[#087F5B] hover:shadow-md'
+          : 'bg-[#F5F6F4]/90 border-2 border-[#D8DDD8] opacity-80 hover:opacity-100 hover:border-[#CCD3CC] hover:shadow-xs'
       }`}
     >
       <div className="flex items-start gap-2">
-        <div className="mt-0.5 text-[#9AA19B] shrink-0 cursor-grab hover:text-[#171C19]" title="Drag card">
+        <div className="mt-0.5 text-[#737B75] shrink-0 cursor-grab hover:text-[#171C19]" title="Drag opportunity">
           <GripVertical size={14} />
         </div>
 
@@ -88,27 +86,27 @@ function LeadCardContent({ lead, stageKey, isDragging, onClick }: CardProps) {
           <div className="flex items-center justify-between gap-1 mb-1">
             <p className="text-xs font-semibold text-[#171C19] truncate">{lead.name}</p>
             {isCurrent ? (
-              <span className="text-[10px] font-semibold bg-[#EAF5EF] text-[#075C46] px-1.5 py-0.2 rounded border border-[#087F5B]/20 shrink-0">
+              <span className="text-[10px] font-semibold bg-[#EAF5EF] text-[#075C46] px-1.5 py-0.2 rounded border border-[#087F5B]/30 shrink-0">
                 Current
               </span>
             ) : (
-              <span className="text-[10px] text-[#737B75] bg-white border border-[#E8ECE8] px-1.5 py-0.2 rounded shrink-0 flex items-center gap-0.5">
+              <span className="text-[10px] text-[#737B75] bg-white border border-[#CCD3CC] px-1.5 py-0.2 rounded shrink-0 flex items-center gap-0.5 font-medium">
                 <History size={10} /> History
               </span>
             )}
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 mb-2">
-            <span className="text-[10px] text-[#737B75] bg-white border border-[#E8ECE8] px-1.5 py-0.2 rounded font-medium">
+            <span className="text-[10px] text-[#171C19] bg-[#F5F6F4] border border-[#CCD3CC] px-1.5 py-0.2 rounded font-medium">
               {sourceLabel(lead.source)}
             </span>
             <StatusBadge status={lead.temperature} />
           </div>
 
-          <div className="flex items-center justify-between text-[11px] text-[#737B75] pt-1 border-t border-[#EDF0ED]">
-            <span className="font-mono text-[10px] text-[#9AA19B]">{relativeTime(lead.lastActivity)}</span>
+          <div className="flex items-center justify-between text-[11px] text-[#737B75] pt-1.5 border-t border-[#CCD3CC]">
+            <span className="font-mono text-[10px] text-[#737B75]">{relativeTime(lead.lastActivity)}</span>
             {lead.nextAction && (
-              <span className="text-[10px] text-[#087F5B] truncate max-w-[120px]" title={lead.nextAction}>
+              <span className="text-[10px] text-[#087F5B] font-medium truncate max-w-[130px]" title={lead.nextAction}>
                 {lead.nextAction}
               </span>
             )}
@@ -172,27 +170,29 @@ function StageColumn({
   return (
     <div
       ref={setNodeRef}
-      className={`flex flex-col min-w-[250px] flex-1 rounded-xl border-t-3 ${stage.borderColor} ${
-        isOver ? 'bg-[#EAF5EF]/40 ring-1 ring-[#087F5B]' : 'bg-[#F5F6F4]/50 border border-[#E8ECE8]'
-      } transition-colors`}
+      className={`flex flex-col w-[300px] min-w-[300px] shrink-0 rounded-xl border-t-4 ${stage.borderColor} ${
+        isOver ? 'bg-[#EAF5EF]/40 ring-2 ring-[#087F5B]' : 'bg-[#F5F6F4]/90 border-2 border-[#CCD3CC]'
+      } transition-colors shadow-sm`}
     >
-      <div className="p-3.5 pb-2.5 flex items-center justify-between border-b border-[#EDF0ED]/70">
-        <h3 className="text-xs font-semibold text-[#171C19]">{stage.label}</h3>
+      {/* Sticky Column Header (lead, contacted, meetings, deals...) - stays pinned at top during scroll */}
+      <div className="sticky top-0 z-30 bg-white p-3.5 pb-2.5 flex items-center justify-between border-b-2 border-[#CCD3CC] shrink-0 rounded-t-lg shadow-[0_2px_6px_rgba(23,28,25,0.06)]">
+        <h3 className="text-xs font-bold text-[#171C19] uppercase tracking-wide">{stage.label}</h3>
         <div className="flex items-center gap-1.5">
-          <span className="text-[11px] font-mono font-semibold bg-white text-[#171C19] border border-[#E8ECE8] px-2 py-0.5 rounded-full" title="Total present in this stage">
+          <span className="text-[11px] font-mono font-semibold bg-[#F5F6F4] text-[#171C19] border border-[#CCD3CC] px-2 py-0.5 rounded-full" title="Total present in this stage">
             {leads.length}
           </span>
           {currentCount > 0 && (
-            <span className="text-[10px] text-[#087F5B] font-medium" title="Currently at this stage">
+            <span className="text-[10px] text-[#087F5B] font-semibold" title="Currently at this stage">
               ({currentCount} active)
             </span>
           )}
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-2.5 space-y-2 max-h-[calc(100vh-320px)] scrollbar-thin">
+      {/* Cards container: all cards flow naturally down */}
+      <div className="flex-1 p-2.5 space-y-2.5 pb-4">
         {leads.length === 0 ? (
-          <div className="text-center py-10 text-[#9AA19B] text-xs">
+          <div className="text-center py-12 text-[#9AA19B] text-xs font-medium">
             No contacts in this stage
           </div>
         ) : (
@@ -316,45 +316,92 @@ export default function Pipeline() {
   );
 
   return (
-    <div className="space-y-5 pb-8">
-      {/* ─── Header ─── */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-3 border-b border-[#EDF0ED]">
-        <div>
-          <h2 className="text-xl font-semibold text-[#171C19] tracking-[-0.02em]">
-            Sales Pipeline
-          </h2>
-          <p className="text-xs text-[#737B75] mt-0.5">
-            Full customer lifecycle journey. Contacts remain visible across historical stages passed.
-          </p>
+    <div className="flex-1 flex flex-col min-h-0 h-full w-full overflow-hidden">
+      {/* ─── Sticky Header with Compact Analytics Strip (Permanently fixed on top) ─── */}
+      <div className="sticky top-0 z-40 bg-[#F5F6F4] space-y-2 pb-3 shrink-0">
+        {/* Title Row */}
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <h2 className="text-xl font-semibold text-[#171C19] tracking-[-0.02em]">
+              Sales Pipeline
+            </h2>
+            <p className="text-xs text-[#737B75] mt-0.5 hidden sm:block">
+              Full customer lifecycle journey. Contacts remain visible across historical stages passed.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="text-xs text-[#737B75] bg-white border border-[#CCD3CC] px-3 py-1.5 rounded-lg shadow-xs font-medium">
+              {state.leads.length} Total Unique Leads
+            </span>
+            <span className="text-xs text-[#737B75] bg-white border border-[#CCD3CC] px-3 py-1.5 rounded-lg shadow-xs font-medium">
+              Demo Environment
+            </span>
+          </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <span className="text-xs text-[#737B75] bg-white border border-[#E8ECE8] px-3 py-1.5 rounded-lg shadow-xs font-medium">
-            {state.leads.length} Total Unique Leads
-          </span>
+        {/* Header Analytics Strip (6 stat tiles + lead-to-won velocity right-aligned) */}
+        <div className="bg-white rounded-xl border-2 border-[#CCD3CC] px-3 py-2 shadow-xs min-h-[72px] max-h-[88px] flex items-center justify-between gap-3 overflow-x-auto scrollbar-thin">
+          <div className="flex items-center gap-2.5 shrink-0 flex-nowrap">
+            {STAGES.map(s => {
+              const count = leadsByStage[s.key].length;
+              const activeCount = state.leads.filter(l => l.pipelineStage === s.key).length;
+              return (
+                <div
+                  key={s.key}
+                  className="px-3 py-1.5 rounded-lg bg-[#F5F6F4] border border-[#CCD3CC] shrink-0 min-w-[125px] flex flex-col justify-center"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] uppercase font-semibold text-[#737B75] tracking-wider truncate">
+                      {s.label}
+                    </span>
+                    <span className="text-[10px] text-[#737B75] shrink-0 font-normal">
+                      {activeCount} active
+                    </span>
+                  </div>
+                  <p className="text-base font-bold font-mono text-[#171C19] leading-tight mt-0.5">
+                    {count}
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="shrink-0 pl-3 border-l border-[#CCD3CC] text-right flex flex-col justify-center">
+            <span className="text-[10px] font-semibold text-[#737B75] uppercase tracking-wider block">
+              Average 14.2 days lead-to-won
+            </span>
+            <span className="text-sm font-bold text-[#087F5B] font-mono whitespace-nowrap">
+              14.2 days
+            </span>
+          </div>
         </div>
       </div>
 
-      {/* ═══ Desktop Kanban Board ═══ */}
-      <div className="hidden lg:block">
+      {/* ═══ Desktop Kanban Board (Fills 100% remaining space) ═══ */}
+      <div className="hidden lg:flex flex-1 min-h-0 w-full overflow-hidden">
         <DndContext
           sensors={sensors}
           collisionDetection={closestCenter}
           onDragStart={handleDragStart}
           onDragEnd={handleDragEnd}
         >
-          <div className="flex gap-3 overflow-x-auto pb-3">
-            {STAGES.map(stage => (
-              <StageColumn
-                key={stage.key}
-                stage={stage}
-                leads={leadsByStage[stage.key]}
-                onCardClick={setSelectedLead}
-              />
-            ))}
+          {/* Outer scroll container: unified scroll for the entire pipeline */}
+          <div className="w-full h-full overflow-auto pb-4 scrollbar-thin">
+            {/* Inner flex container: stretches all stage columns to equal full height so borders never cut off */}
+            <div className="inline-flex gap-3.5 min-w-full min-h-full items-stretch pb-6">
+              {STAGES.map(stage => (
+                <StageColumn
+                  key={stage.key}
+                  stage={stage}
+                  leads={leadsByStage[stage.key]}
+                  onCardClick={setSelectedLead}
+                />
+              ))}
+            </div>
           </div>
 
-          <DragOverlay>
+          <DragOverlay zIndex={50}>
             {activeLead ? (
               <LeadCardContent
                 lead={activeLead}
@@ -367,9 +414,9 @@ export default function Pipeline() {
       </div>
 
       {/* ═══ Mobile View ═══ */}
-      <div className="lg:hidden space-y-3">
+      <div className="lg:hidden flex-1 flex flex-col min-h-0 space-y-3 overflow-hidden">
         {/* Stage Selector Tabs */}
-        <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+        <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none shrink-0">
           {STAGES.map(stage => {
             const count = leadsByStage[stage.key].length;
             const isActive = mobileStage === stage.key;
@@ -380,7 +427,7 @@ export default function Pipeline() {
                 className={`shrink-0 px-3 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
                   isActive
                     ? 'bg-[#087F5B] text-white shadow-xs'
-                    : 'bg-white text-[#737B75] border border-[#E8ECE8]'
+                    : 'bg-white text-[#737B75] border-2 border-[#CCD3CC]'
                 }`}
               >
                 {stage.label} ({count})
@@ -390,9 +437,9 @@ export default function Pipeline() {
         </div>
 
         {/* Mobile Stage Cards */}
-        <div className="space-y-2.5">
+        <div className="flex-1 overflow-y-auto space-y-2.5 min-h-0 pb-4">
           {leadsByStage[mobileStage].length === 0 ? (
-            <div className="p-8 text-center text-xs text-[#9AA19B] bg-white rounded-xl border border-[#E8ECE8]">
+            <div className="p-8 text-center text-xs text-[#9AA19B] bg-white rounded-xl border-2 border-[#CCD3CC]">
               No contacts present in {STAGES.find(s => s.key === mobileStage)?.label}
             </div>
           ) : (
@@ -404,7 +451,7 @@ export default function Pipeline() {
                 <div
                   key={`${lead.id}:::${mobileStage}`}
                   onClick={() => setSelectedLead(lead)}
-                  className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-xs space-y-3 cursor-pointer"
+                  className="bg-white rounded-xl border-2 border-[#CCD3CC] p-4 shadow-xs space-y-3 cursor-pointer hover:border-[#087F5B] transition-colors"
                 >
                   <div className="flex items-start justify-between">
                     <div>
@@ -412,13 +459,13 @@ export default function Pipeline() {
                       <p className="text-xs text-[#737B75]">{sourceLabel(lead.source)} • {lead.phone}</p>
                     </div>
                     {isCurrent ? (
-                      <span className="badge bg-[#EAF5EF] text-[#075C46] border border-[#087F5B]/20">Current</span>
+                      <span className="badge bg-[#EAF5EF] text-[#075C46] border border-[#087F5B]/30 font-semibold">Current</span>
                     ) : (
-                      <span className="badge bg-[#F5F6F4] text-[#737B75]">History</span>
+                      <span className="badge bg-[#F5F6F4] text-[#737B75] border border-[#CCD3CC]">History</span>
                     )}
                   </div>
 
-                  <div className="flex items-center justify-between pt-2 border-t border-[#EDF0ED]" onClick={e => e.stopPropagation()}>
+                  <div className="flex items-center justify-between pt-2 border-t border-[#CCD3CC]" onClick={e => e.stopPropagation()}>
                     <StatusBadge status={lead.temperature} />
                     <select
                       value=""
@@ -427,7 +474,7 @@ export default function Pipeline() {
                           handleMobileMove(lead.id, e.target.value as PipelineStage);
                         }
                       }}
-                      className="text-xs bg-[#F5F6F4] border border-[#E8ECE8] rounded-lg px-2 py-1 font-medium text-[#171C19]"
+                      className="text-xs bg-[#F5F6F4] border border-[#CCD3CC] rounded-lg px-2 py-1 font-medium text-[#171C19]"
                     >
                       <option value="">Move to stage...</option>
                       {otherStages.map(s => (
@@ -439,31 +486,6 @@ export default function Pipeline() {
               );
             })
           )}
-        </div>
-      </div>
-
-      {/* ─── Pipeline Analytics & Velocity Strip ─── */}
-      <div className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-[0_1px_3px_rgba(23,28,25,0.02)]">
-        <div className="flex items-center justify-between pb-3 border-b border-[#EDF0ED]">
-          <span className="text-xs font-semibold text-[#171C19] flex items-center gap-1.5">
-            <BarChart3 size={15} className="text-[#087F5B]" />
-            Pipeline Velocity & Stage Retention
-          </span>
-          <span className="text-[11px] text-[#737B75]">Average 14.2 days lead-to-won</span>
-        </div>
-
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 pt-3">
-          {STAGES.map((s, idx) => {
-            const count = leadsByStage[s.key].length;
-            const activeCount = state.leads.filter(l => l.pipelineStage === s.key).length;
-            return (
-              <div key={s.key} className="p-2.5 rounded-lg bg-[#F5F6F4] border border-[#E8ECE8]">
-                <span className="text-[10px] uppercase font-semibold text-[#737B75] block truncate">{s.label}</span>
-                <p className="text-lg font-bold font-mono text-[#171C19] mt-0.5">{count}</p>
-                <span className="text-[10px] text-[#737B75]">{activeCount} currently active</span>
-              </div>
-            );
-          })}
         </div>
       </div>
 

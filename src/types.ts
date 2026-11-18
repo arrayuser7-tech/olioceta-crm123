@@ -4,6 +4,7 @@ export type LeadSource = 'meta_ads' | 'google_ads' | 'website' | 'direct_call' |
 export type LeadStatus = 'new' | 'contacted' | 'responded' | 'qualified' | 'unqualified' | 'converted' | 'lost';
 export type LeadTemperature = 'hot' | 'warm' | 'cold';
 export type PipelineStage = 'leads' | 'contacted' | 'responded' | 'follow_up' | 'meeting_booked' | 'deal_won';
+export type TimePeriod = 'current_month' | 'yearly' | 'year_to_date';
 
 export interface Lead {
   id: string;
@@ -25,6 +26,8 @@ export interface Lead {
   notes: string[];
   firstTouchSource: LeadSource;
   lastTouchSource: LeadSource;
+  isDeleted?: boolean;
+  deletedAt?: string;
 }
 
 export type AppointmentStatus = 'upcoming' | 'completed' | 'cancelled' | 'no_show';
@@ -33,17 +36,23 @@ export interface Appointment {
   id: string;
   leadId: string;
   customerName: string;
+  customerPhone?: string;
+  customerEmail?: string;
   type: string;
   date: string;
   time: string;
   duration: number; // minutes
   assignedTo?: string;
+  assignedTechnician?: string;
   location: string;
+  address?: string;
   status: AppointmentStatus;
   notes: string;
   outcome?: string;
   dealId?: string;
   reminders: { date: string; method: string; status: string }[];
+  isDeleted?: boolean;
+  deletedAt?: string;
 }
 
 export type DealStatus = 'pending' | 'won' | 'lost';
@@ -54,7 +63,6 @@ export interface Deal {
   appointmentId?: string;
   customerName: string;
   contractValue: number;
-  cashCollected: number;
   status: DealStatus;
   lossReason?: string;
   aiSummary?: string;
@@ -62,6 +70,8 @@ export interface Deal {
   closedDate?: string;
   followUpDate?: string;
   potentialValue?: number;
+  isDeleted?: boolean;
+  deletedAt?: string;
 }
 
 export type CallOutcome = 'answered' | 'no_answer' | 'busy' | 'failed' | 'voicemail' | 'rejected' | 'transferred';
@@ -74,6 +84,9 @@ export interface Call {
   direction: CallDirection;
   aiAgent: string;
   phoneNumber: string;
+  provider?: string;
+  externalCallId?: string;
+  callStatus?: string;
   date: string;
   duration: number; // seconds
   cost: number;
@@ -170,10 +183,20 @@ export interface CostEntry {
   currency: string;
   date: string;
   description: string;
+  usageQuantity?: number;
+  usageUnit?: string;
+  modelName?: string;
+  recordType?: 'actual' | 'estimated' | 'illustrative';
+}
+
+export interface BusinessBranding {
+  businessName: string;
+  logoUrl?: string;
 }
 
 export interface BusinessSettings {
   businessName: string;
+  logoUrl?: string;
   industry: string;
   phone: string;
   address: string;
@@ -203,3 +226,38 @@ export interface ActivityEvent {
   date: string;
   metadata?: Record<string, unknown>;
 }
+
+// Transactional Outbox Types
+export type OutboxStatus = 'pending' | 'processing' | 'delivered' | 'retry_pending' | 'dead_letter';
+
+export interface OutboxEvent {
+  id: string;
+  eventName: string;
+  eventOrigin: 'crm_manual';
+  recordType: 'lead' | 'appointment' | 'deal' | 'customer' | 'job';
+  recordId: string;
+  payload: {
+    eventId: string;
+    eventName: string;
+    eventTimestamp: string;
+    eventOrigin: 'crm_manual';
+    recordType: string;
+    recordId: string;
+    attempt?: number;
+    idempotencyKey: string;
+    completeRecord: Record<string, any>;
+    metadata?: Record<string, any>;
+  };
+  status: OutboxStatus;
+  attempts: number;
+  maxAttempts: number;
+  nextRetryAt?: string | null;
+  leaseExpiresAt?: string | null;
+  lockedBy?: string | null;
+  lastError?: string | null;
+  errorType?: string | null;
+  deliveredAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+

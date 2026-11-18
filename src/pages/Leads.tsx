@@ -1,4 +1,5 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useCRM } from '@/context/CRMContext';
 import {
   StatusBadge,
@@ -25,6 +26,7 @@ import {
   Layers,
   ArrowUpRight,
   Filter,
+  X,
 } from 'lucide-react';
 import type { Lead, LeadSource, LeadStatus, LeadTemperature } from '@/types';
 
@@ -54,12 +56,23 @@ function formatSource(source: LeadSource): string {
 
 export default function Leads() {
   const { state, dispatch } = useCRM();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const sourceParam = searchParams.get('source');
+  const statusParam = searchParams.get('status');
+  const stageParam = searchParams.get('stage');
+  const filterParam = searchParams.get('filter');
+  const periodParam = searchParams.get('period');
 
   // Search & Filter state
   const [searchQuery, setSearchQuery] = useState('');
   const [activeTab, setActiveTab] = useState('all');
-  const [sourceFilter, setSourceFilter] = useState<string>('all');
-  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [sourceFilter, setSourceFilter] = useState<string>(() => sourceParam || 'all');
+  const [statusFilter, setStatusFilter] = useState<string>(() => statusParam || 'all');
+
+  useEffect(() => {
+    if (sourceParam) setSourceFilter(sourceParam);
+    if (statusParam) setStatusFilter(statusParam);
+  }, [sourceParam, statusParam]);
 
   // Modals & Drawers
   const [selectedLead, setSelectedLead] = useState<Lead | null>(null);
@@ -116,9 +129,16 @@ export default function Leads() {
       if (sourceFilter !== 'all' && lead.source !== sourceFilter) return false;
       if (statusFilter !== 'all' && lead.status !== statusFilter) return false;
 
+      // URL search params specific filters
+      if (stageParam && lead.pipelineStage !== stageParam) return false;
+      if (filterParam === 'recent24h') {
+        const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+        if (new Date(lead.dateReceived) < oneDayAgo) return false;
+      }
+
       return true;
     });
-  }, [state.leads, searchQuery, activeTab, sourceFilter, statusFilter]);
+  }, [state.leads, searchQuery, activeTab, sourceFilter, statusFilter, stageParam, filterParam]);
 
   const handleAddLead = (e: React.FormEvent) => {
     e.preventDefault();
@@ -213,6 +233,42 @@ export default function Leads() {
           </button>
         </div>
       </div>
+
+      {/* Active Dashboard Filter Banner */}
+      {(sourceParam || statusParam || stageParam || filterParam || periodParam) && (
+        <div className="flex items-center justify-between p-3 px-4 rounded-xl bg-[#EAF5EF] border border-[#087F5B]/20 text-xs text-[#075C46] shadow-xs">
+          <div className="flex items-center gap-2">
+            <Filter size={14} className="text-[#087F5B]" />
+            <span>
+              Applied Dashboard Filter:{' '}
+              <strong>
+                {filterParam === 'recent24h'
+                  ? 'Recent Inquiries (Last 24 Hours)'
+                  : sourceParam
+                  ? `Acquisition Source: ${formatSource(sourceParam as LeadSource)}`
+                  : statusParam
+                  ? `Status: ${statusParam.toUpperCase()}`
+                  : stageParam
+                  ? `Pipeline Stage: ${stageParam.replace(/_/g, ' ').toUpperCase()}`
+                  : 'Filtered View'}
+              </strong>
+              {periodParam ? ` • Reporting Period: ${periodParam.replace(/_/g, ' ')}` : ''}
+            </span>
+          </div>
+          <button
+            onClick={() => {
+              setSearchParams({}, { replace: true });
+              setSourceFilter('all');
+              setStatusFilter('all');
+              setActiveTab('all');
+            }}
+            className="text-xs font-semibold text-[#087F5B] hover:text-[#075C46] underline flex items-center gap-1 cursor-pointer"
+          >
+            <X size={13} />
+            <span>Clear Filter & Show All</span>
+          </button>
+        </div>
+      )}
 
       {/* Tabs and Filters */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white p-3 rounded-2xl border border-surface-200/60 shadow-xs">

@@ -1,5 +1,5 @@
 import React from 'react';
-import { BrowserRouter, HashRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { HashRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { CRMProvider, useCRM } from './context/CRMContext';
 import PinScreen from './components/PinScreen';
 import AppShell from './components/AppShell';
@@ -17,8 +17,58 @@ import Analytics from './pages/Analytics';
 import Costs from './pages/Costs';
 import Settings from './pages/Settings';
 
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || 'Unexpected application error' };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen bg-[#F5F6F4] flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-white rounded-xl border border-[#E8ECE8] p-6 shadow-sm text-center space-y-3">
+            <h2 className="text-base font-semibold text-[#171C19]">Unable to render view</h2>
+            <p className="text-xs text-[#737B75]">{this.state.message}</p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="btn-primary text-xs px-4 py-2"
+            >
+              Reload Application
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 function AuthenticatedApp() {
   const { state } = useCRM();
+
+  React.useEffect(() => {
+    const businessName = state.settings.businessName || 'Business Portal';
+    document.title = `${businessName} — Business Operations Dashboard`;
+
+    const link: HTMLLinkElement | null = document.querySelector("link[rel*='icon']");
+    if (link) {
+      if (state.settings.logoUrl) {
+        link.href = state.settings.logoUrl;
+      } else {
+        const initials = businessName.slice(0, 1).toUpperCase();
+        link.href = `data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><rect width=%22100%22 height=%22100%22 rx=%2224%22 fill=%22%23087F5B%22/><text y=%2268%22 x=%2250%22 text-anchor=%22middle%22 font-family=%22system-ui,-apple-system,sans-serif%22 font-size=%2255%22 font-weight=%22bold%22 fill=%22white%22>${initials}</text></svg>`;
+      }
+    }
+  }, [state.settings.businessName, state.settings.logoUrl]);
 
   if (!state.isAuthenticated) {
     return <PinScreen />;
@@ -46,10 +96,12 @@ function AuthenticatedApp() {
 
 export default function App() {
   return (
-    <CRMProvider>
-      <HashRouter>
-        <AuthenticatedApp />
-      </HashRouter>
-    </CRMProvider>
+    <AppErrorBoundary>
+      <CRMProvider>
+        <HashRouter>
+          <AuthenticatedApp />
+        </HashRouter>
+      </CRMProvider>
+    </AppErrorBoundary>
   );
 }

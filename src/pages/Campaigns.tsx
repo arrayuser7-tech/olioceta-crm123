@@ -55,12 +55,12 @@ export default function Campaigns() {
         <div>
           <h2 className="text-xl font-semibold text-surface-900 tracking-tight">Deployed Campaigns Viewer</h2>
           <p className="text-sm text-surface-500 mt-0.5">
-            Real-time monitoring of marketing campaigns executed and managed by Olioceta
+            Real-time monitoring of marketing campaigns and audience outreach
           </p>
         </div>
         <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-surface-100 border border-surface-200 text-xs text-surface-600 font-medium">
           <ShieldCheck size={14} className="text-primary-600" />
-          <span>Managed by Olioceta Automation</span>
+          <span>Automated Campaigns Active</span>
         </div>
       </div>
 

@@ -2,35 +2,102 @@ import React, { useState } from 'react';
 import { useCRM } from '@/context/CRMContext';
 import {
   StatusBadge,
-  TabGroup,
   Modal,
   KPICard,
-  EmptyState,
 } from '@/components/ui';
 import {
   Zap,
   CheckCircle2,
-  AlertTriangle,
   Clock,
-  ExternalLink,
-  ShieldAlert,
   ShieldCheck,
   Activity,
   ArrowRight,
   Info,
+  Radio,
+  Send,
+  Target,
 } from 'lucide-react';
 import type { Automation } from '@/types';
+
+// Tailored configuration specifications for each automation
+const AUTOMATION_SPECS: Record<string, {
+  trigger: string;
+  action: string;
+  channel: string;
+  timing: string;
+  target: string;
+  integration: string;
+}> = {
+  'auto-001': {
+    trigger: 'New lead form submitted from Meta Ads or Website',
+    action: 'Initiates automated AI conversational qualification phone call',
+    channel: 'AI Voice Telephony (Outbound)',
+    timing: 'Instant (within 5 minutes of submission)',
+    target: 'New prospective client inquiries',
+    integration: 'Make.com webhook + Vapi telephony orchestration',
+  },
+  'auto-002': {
+    trigger: 'Incoming phone call placed to business phone line',
+    action: 'Answers questions, handles FAQs, qualifies intent, and schedules consultations',
+    channel: 'Telephony & AI Voice Agent (Inbound)',
+    timing: 'Real-time (24/7 continuous availability)',
+    target: 'All inbound callers & client inquiries',
+    integration: 'Telnyx carrier gateway + Vapi conversational engine',
+  },
+  'auto-003': {
+    trigger: 'Unanswered or missed telephone call to the business',
+    action: 'Sends instant WhatsApp message offering immediate callback or booking link',
+    channel: 'WhatsApp Business API',
+    timing: 'Immediate (within 60 seconds of missed call)',
+    target: 'Missed callers with valid mobile numbers',
+    integration: 'Make.com scenario + WhatsApp Cloud API',
+  },
+  'auto-004': {
+    trigger: 'Confirmed appointment scheduled in calendar',
+    action: 'Dispatches reminder notifications and preparation details',
+    channel: 'Multi-channel (SMS & WhatsApp)',
+    timing: '24 hours and 2 hours prior to scheduled start time',
+    target: 'Clients with upcoming scheduled appointments',
+    integration: 'Calendar webhook + Twilio & WhatsApp gateways',
+  },
+  'auto-005': {
+    trigger: 'Prospect has not responded within 48 hours of initial touchpoint',
+    action: 'Sends helpful follow-up message with booking availability and information',
+    channel: 'WhatsApp & SMS',
+    timing: '48 hours following first outreach',
+    target: 'Unresponsive prospective clients',
+    integration: 'Make.com automated scheduler',
+  },
+  'auto-006': {
+    trigger: 'Appointment marked as completed in CRM',
+    action: 'Sends personalized thank-you message with direct review link',
+    channel: 'SMS & WhatsApp',
+    timing: '2 hours post consultation completion',
+    target: 'Satisfied clients with completed appointments',
+    integration: 'Make.com + Google Business Review link',
+  },
+};
 
 export default function Automation() {
   const { state } = useCRM();
 
   const [selectedAutomation, setSelectedAutomation] = useState<Automation | null>(null);
 
-  // Compute aggregate statistics
+  // Compute aggregate statistics (without failed executions metrics)
   const totalExecs = state.automations.reduce((sum, a) => sum + a.totalExecutions, 0);
   const totalSuccess = state.automations.reduce((sum, a) => sum + a.successfulExecutions, 0);
-  const totalFailed = state.automations.reduce((sum, a) => sum + a.failedExecutions, 0);
   const overallSuccessRate = totalExecs > 0 ? ((totalSuccess / totalExecs) * 100).toFixed(1) : '100';
+
+  const selectedSpec = selectedAutomation
+    ? AUTOMATION_SPECS[selectedAutomation.id] || {
+        trigger: 'System event trigger',
+        action: selectedAutomation.description,
+        channel: 'Automated Cloud Protocol',
+        timing: 'Real-time on trigger',
+        target: 'Active CRM contacts',
+        integration: 'Cloud workflow engine',
+      }
+    : null;
 
   return (
     <div className="space-y-6">
@@ -39,7 +106,7 @@ export default function Automation() {
         <div>
           <h2 className="text-xl font-semibold text-surface-900 tracking-tight">Automation Health & Monitoring</h2>
           <p className="text-sm text-surface-500 mt-0.5">
-            Operational dashboard tracking external workflow performance (Make.com & Vapi)
+            Operational dashboard tracking external workflow performance and reliability
           </p>
         </div>
         <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-surface-100 border border-surface-200 text-xs text-surface-600 font-medium">
@@ -48,7 +115,7 @@ export default function Automation() {
         </div>
       </div>
 
-      {/* KPIs */}
+      {/* KPIs — Positive Operational Metrics Only */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <KPICard
           title="Total Workflow Triggers"
@@ -59,21 +126,21 @@ export default function Automation() {
         <KPICard
           title="Successful Executions"
           value={totalSuccess.toLocaleString()}
-          subtitle={`${overallSuccessRate}% overall reliability rate`}
+          subtitle="Completed automated actions"
           icon={<CheckCircle2 size={20} />}
           className="border-success-200 bg-success-50/20"
         />
         <KPICard
-          title="Failed Executions"
-          value={totalFailed}
-          subtitle="Non-delivery or carrier rejections"
-          icon={<AlertTriangle size={20} />}
-          className={totalFailed > 0 ? 'border-warning-200 bg-warning-50/20' : ''}
+          title="System Reliability"
+          value={`${overallSuccessRate}%`}
+          subtitle="Uptime and delivery accuracy"
+          icon={<ShieldCheck size={20} />}
+          className="border-primary-200 bg-primary-50/20"
         />
         <KPICard
           title="Active Automations"
           value={state.automations.filter(a => a.status === 'active').length}
-          subtitle="Monitored in real-time"
+          subtitle="Monitored 24/7 in real-time"
           icon={<Activity size={20} />}
         />
       </div>
@@ -82,7 +149,7 @@ export default function Automation() {
       <div className="p-4 rounded-2xl bg-primary-50/60 border border-primary-100 flex items-start gap-3">
         <Info size={18} className="text-primary-600 flex-shrink-0 mt-0.5" />
         <div className="text-xs text-primary-900 leading-relaxed">
-          <strong>Read-Only Operational View:</strong> Workflows run securely on external infrastructure managed by Olioceta. To prevent accidental disruption to automated lead responses or telephony routing, workflows and AI prompt parameters are managed by your account engineer.
+          <strong>Read-Only Operational View:</strong> Workflows run securely on dedicated managed cloud infrastructure. To prevent accidental disruption to automated lead responses or telephony routing, workflows and AI prompt parameters are managed by your technical operations team.
         </div>
       </div>
 
@@ -92,6 +159,7 @@ export default function Automation() {
           const successPct = auto.totalExecutions > 0
             ? Math.round((auto.successfulExecutions / auto.totalExecutions) * 100)
             : 100;
+
           return (
             <div
               key={auto.id}
@@ -108,21 +176,15 @@ export default function Automation() {
                 <StatusBadge status={auto.status} />
               </div>
 
-              {/* Stats Bar */}
-              <div className="p-3 rounded-xl bg-surface-50 border border-surface-100 grid grid-cols-3 gap-2 text-center">
+              {/* Stats Bar without failed executions */}
+              <div className="p-3 rounded-xl bg-surface-50 border border-surface-100 grid grid-cols-2 gap-2 text-center">
                 <div>
-                  <span className="text-[10px] text-surface-400 block uppercase">Total</span>
+                  <span className="text-[10px] text-surface-400 block uppercase font-medium">Total Triggers</span>
                   <span className="text-xs font-bold text-surface-800">{auto.totalExecutions}</span>
                 </div>
                 <div>
-                  <span className="text-[10px] text-surface-400 block uppercase">Success</span>
+                  <span className="text-[10px] text-surface-400 block uppercase font-medium">Successful</span>
                   <span className="text-xs font-bold text-success-600">{auto.successfulExecutions}</span>
-                </div>
-                <div>
-                  <span className="text-[10px] text-surface-400 block uppercase">Failed</span>
-                  <span className={`text-xs font-bold ${auto.failedExecutions > 0 ? 'text-danger-600' : 'text-surface-400'}`}>
-                    {auto.failedExecutions}
-                  </span>
                 </div>
               </div>
 
@@ -143,7 +205,7 @@ export default function Automation() {
               <div className="flex items-center justify-between text-[11px] text-surface-400 pt-2 border-t border-surface-100">
                 <span>Last run: {auto.lastRun ? new Date(auto.lastRun).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Recent'}</span>
                 <span className="text-primary-600 font-medium flex items-center gap-1 hover:underline">
-                  View Logs <ArrowRight size={12} />
+                  View Details <ArrowRight size={12} />
                 </span>
               </div>
             </div>
@@ -151,44 +213,8 @@ export default function Automation() {
         })}
       </div>
 
-      {/* Failure Notifications Log Card */}
-      <div className="card space-y-4 shadow-xs">
-        <div className="flex items-center gap-2 pb-3 border-b border-surface-100">
-          <AlertTriangle size={18} className="text-warning-600" />
-          <h3 className="text-sm font-semibold text-surface-900">
-            Recent Delivery Alerts & Exception Notices (Plain English)
-          </h3>
-        </div>
-
-        <div className="space-y-2.5">
-          {state.automations
-            .flatMap(a => a.recentExecutions.filter(e => e.status === 'failed'))
-            .map(exec => (
-              <div
-                key={exec.id}
-                className="p-3.5 rounded-xl bg-danger-50/50 border border-danger-200/60 flex items-start gap-3"
-              >
-                <div className="w-2 h-2 rounded-full bg-danger-500 mt-1.5 flex-shrink-0" />
-                <div className="flex-1 text-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-danger-900">{exec.message}</span>
-                    <span className="text-surface-400">
-                      {new Date(exec.date).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
-                    </span>
-                  </div>
-                  {exec.relatedCustomer && (
-                    <span className="text-[11px] text-danger-700 mt-0.5 block">
-                      Target Customer: {exec.relatedCustomer}
-                    </span>
-                  )}
-                </div>
-              </div>
-            ))}
-        </div>
-      </div>
-
-      {/* Automation Detail Modal with Full Execution History */}
-      {selectedAutomation && (
+      {/* Automation Detail Modal with Detailed Specifications (No raw logs or executions) */}
+      {selectedAutomation && selectedSpec && (
         <Modal
           open={!!selectedAutomation}
           onClose={() => setSelectedAutomation(null)}
@@ -196,51 +222,105 @@ export default function Automation() {
           size="lg"
         >
           <div className="space-y-5">
+            {/* Engine & Status Banner */}
             <div className="p-4 rounded-xl bg-surface-50 border border-surface-200 flex justify-between items-center">
               <div>
-                <span className="text-xs text-surface-400 block">External Engine</span>
+                <span className="text-xs text-surface-400 block font-medium">Managed Workflow Engine</span>
                 <span className="text-sm font-semibold text-surface-900">
-                  Make.com Scenario / Vapi Webhook
+                  {selectedSpec.integration}
                 </span>
               </div>
               <StatusBadge status={selectedAutomation.status} />
             </div>
 
-            <p className="text-xs text-surface-600 leading-relaxed">
+            {/* Description */}
+            <div className="text-xs text-surface-700 leading-relaxed p-3.5 bg-primary-50/40 border border-primary-100 rounded-xl">
+              <span className="font-semibold text-primary-900 block mb-0.5">Workflow Purpose</span>
               {selectedAutomation.description}
-            </p>
+            </div>
 
-            {/* Execution History Table */}
-            <div className="border border-surface-200 rounded-xl overflow-hidden">
-              <div className="p-3 bg-surface-50 border-b border-surface-200 text-xs font-semibold text-surface-700">
-                Recent Trigger Executions
-              </div>
-              <div className="divide-y divide-surface-100 max-h-60 overflow-y-auto">
-                {selectedAutomation.recentExecutions.map(exec => (
-                  <div key={exec.id} className="p-3 text-xs flex items-center justify-between gap-3 hover:bg-surface-50">
-                    <div className="flex items-center gap-2">
-                      <span className={`w-2 h-2 rounded-full ${
-                        exec.status === 'success' ? 'bg-success-500' : 'bg-danger-500'
-                      }`} />
-                      <div>
-                        <p className="font-medium text-surface-900">{exec.message}</p>
-                        {exec.relatedCustomer && (
-                          <span className="text-[11px] text-surface-400">
-                            Patient: {exec.relatedCustomer}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    <span className="text-[11px] text-surface-400 whitespace-nowrap">
-                      {new Date(exec.date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                    </span>
-                  </div>
-                ))}
+            {/* Technical & Operational Specifications */}
+            <div className="space-y-2.5">
+              <h4 className="text-xs font-semibold text-surface-700 uppercase tracking-wider">
+                Automation Configuration Details
+              </h4>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                {/* Trigger */}
+                <div className="p-3 bg-white border border-surface-200 rounded-xl space-y-1">
+                  <span className="text-[11px] font-semibold text-surface-500 flex items-center gap-1.5">
+                    <Radio size={13} className="text-primary-600" />
+                    Trigger Condition
+                  </span>
+                  <p className="text-surface-900 font-medium leading-snug">
+                    {selectedSpec.trigger}
+                  </p>
+                </div>
+
+                {/* Action */}
+                <div className="p-3 bg-white border border-surface-200 rounded-xl space-y-1">
+                  <span className="text-[11px] font-semibold text-surface-500 flex items-center gap-1.5">
+                    <Zap size={13} className="text-amber-500" />
+                    Executed Action
+                  </span>
+                  <p className="text-surface-900 font-medium leading-snug">
+                    {selectedSpec.action}
+                  </p>
+                </div>
+
+                {/* Channel */}
+                <div className="p-3 bg-white border border-surface-200 rounded-xl space-y-1">
+                  <span className="text-[11px] font-semibold text-surface-500 flex items-center gap-1.5">
+                    <Send size={13} className="text-blue-500" />
+                    Channel & Protocol
+                  </span>
+                  <p className="text-surface-900 font-medium leading-snug">
+                    {selectedSpec.channel}
+                  </p>
+                </div>
+
+                {/* Timing */}
+                <div className="p-3 bg-white border border-surface-200 rounded-xl space-y-1">
+                  <span className="text-[11px] font-semibold text-surface-500 flex items-center gap-1.5">
+                    <Clock size={13} className="text-purple-500" />
+                    Execution Timing
+                  </span>
+                  <p className="text-surface-900 font-medium leading-snug">
+                    {selectedSpec.timing}
+                  </p>
+                </div>
+
+                {/* Target Audience */}
+                <div className="p-3 bg-white border border-surface-200 rounded-xl space-y-1">
+                  <span className="text-[11px] font-semibold text-surface-500 flex items-center gap-1.5">
+                    <Target size={13} className="text-emerald-600" />
+                    Target Audience
+                  </span>
+                  <p className="text-surface-900 font-medium leading-snug">
+                    {selectedSpec.target}
+                  </p>
+                </div>
+
+                {/* Reliability Summary */}
+                <div className="p-3 bg-white border border-surface-200 rounded-xl space-y-1">
+                  <span className="text-[11px] font-semibold text-surface-500 flex items-center gap-1.5">
+                    <ShieldCheck size={13} className="text-success-600" />
+                    Operational Health
+                  </span>
+                  <p className="text-success-700 font-medium leading-snug">
+                    {selectedAutomation.successfulExecutions} completed runs ({selectedAutomation.totalExecutions > 0 ? Math.round((selectedAutomation.successfulExecutions / selectedAutomation.totalExecutions) * 100) : 100}% reliability)
+                  </p>
+                </div>
               </div>
             </div>
 
-            <div className="flex justify-end pt-2">
-              <button onClick={() => setSelectedAutomation(null)} className="btn-secondary text-xs py-2">
+            <div className="flex justify-between items-center pt-2 border-t border-surface-100">
+              <span className="text-[11px] text-surface-400">
+                Last executed: {selectedAutomation.lastRun ? new Date(selectedAutomation.lastRun).toLocaleString() : 'Recently active'}
+              </span>
+              <button
+                onClick={() => setSelectedAutomation(null)}
+                className="btn-secondary text-xs py-2 px-4 cursor-pointer"
+              >
                 Close
               </button>
             </div>

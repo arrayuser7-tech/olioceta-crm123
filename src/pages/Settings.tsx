@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useCRM } from '@/context/CRMContext';
 import {
   Building2,
@@ -6,22 +6,104 @@ import {
   Calendar,
   Lock,
   Bell,
-  Globe,
   Save,
   ShieldCheck,
   Check,
   AlertCircle,
-  HelpCircle,
+  Palette,
+  Trash2,
+  Eye,
+  Sparkles,
+  ChevronLeft,
+  Key,
+  Copy,
+  Plus,
+  RefreshCw,
+  Terminal,
 } from 'lucide-react';
-import { Toast, Modal } from '@/components/ui';
+import { Toast } from '@/components/ui';
+import BusinessLogo from '@/components/BusinessLogo';
+import { api, type ApiKeyItem, type ApiKeyLogItem } from '@/api/client';
 
 export default function Settings() {
   const { state, dispatch } = useCRM();
 
   // Active section tab
   const [activeSection, setActiveSection] = useState<
-    'profile' | 'hours' | 'appointments' | 'security' | 'notifications'
-  >('hours');
+    'branding' | 'hours' | 'profile' | 'appointments' | 'security' | 'notifications' | 'apikeys'
+  >('branding');
+
+  // API Keys state
+  const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([]);
+  const [apiKeyLogs, setApiKeyLogs] = useState<ApiKeyLogItem[]>([]);
+  const [loadingKeys, setLoadingKeys] = useState(false);
+  const [showNewKeyModal, setShowNewKeyModal] = useState(false);
+  const [newKeyName, setNewKeyName] = useState('');
+  const [newKeyScopes, setNewKeyScopes] = useState<string[]>(['all']);
+  const [createdKeyData, setCreatedKeyData] = useState<{ rawKey: string; name: string } | null>(null);
+  const [copiedKey, setCopiedKey] = useState(false);
+  const [selectedCheatSheet, setSelectedCheatSheet] = useState<'vapi' | 'meta' | 'appointment' | 'stage' | 'make' | 'cost'>('vapi');
+
+  const loadApiKeys = async () => {
+    try {
+      setLoadingKeys(true);
+      const [keys, logs] = await Promise.all([
+        api.getApiKeys().catch(() => []),
+        api.getApiKeyLogs().catch(() => []),
+      ]);
+      setApiKeys(keys);
+      setApiKeyLogs(logs);
+    } catch {
+      // ignore
+    } finally {
+      setLoadingKeys(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeSection === 'apikeys') {
+      loadApiKeys();
+    }
+  }, [activeSection]);
+
+  const handleCreateApiKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newKeyName.trim()) return;
+    try {
+      const res = await api.createApiKey(newKeyName.trim(), newKeyScopes);
+      if (res.success && res.apiKey) {
+        setCreatedKeyData({ rawKey: res.apiKey.rawKey, name: res.apiKey.name });
+        setShowNewKeyModal(false);
+        setNewKeyName('');
+        setNewKeyScopes(['all']);
+        loadApiKeys();
+        setToastMessage('API key created successfully.');
+      }
+    } catch (err: any) {
+      setToastMessage(err.message || 'Failed to generate API key');
+    }
+  };
+
+  const handleToggleKey = async (id: string, current: boolean) => {
+    try {
+      await api.toggleApiKey(id, !current);
+      setApiKeys(keys => keys.map(k => k.id === id ? { ...k, isActive: !current } : k));
+      setToastMessage(`API key ${!current ? 'enabled' : 'disabled'}.`);
+    } catch (err: any) {
+      setToastMessage(err.message || 'Failed to toggle key');
+    }
+  };
+
+  const handleDeleteKey = async (id: string) => {
+    if (!confirm('Are you sure you want to revoke this API key? External automations using this key will immediately fail.')) return;
+    try {
+      await api.deleteApiKey(id);
+      setApiKeys(keys => keys.filter(k => k.id !== id));
+      setToastMessage('API key revoked.');
+    } catch (err: any) {
+      setToastMessage(err.message || 'Failed to revoke key');
+    }
+  };
 
   // Business Hours Option Mode: 'standard' or 'custom'
   const [hoursMode, setHoursMode] = useState<'standard' | 'custom'>('standard');
@@ -73,9 +155,125 @@ export default function Settings() {
     { key: 'sunday', label: 'Sunday' },
   ];
 
+  // Business Branding state
+  const [brandingName, setBrandingName] = useState(state.settings.businessName);
+  const [brandingLogoUrl, setBrandingLogoUrl] = useState(state.settings.logoUrl || '');
+  const [logoTestStatus, setLogoTestStatus] = useState<'idle' | 'loading' | 'valid' | 'error'>('idle');
+  const [logoErrorMsg, setLogoErrorMsg] = useState('');
+
+  // Preset sample brands for instant testing
+  const samplePresets = [
+    {
+      name: 'Apex Roofing',
+      logoUrl: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none"><rect width="100" height="100" rx="20" fill="%231E293B"/><path d="M50 22L18 52H32V78H68V52H82L50 22Z" fill="%2338BDF8"/><path d="M42 78V58H58V78H42Z" fill="%230F172A"/></svg>',
+      desc: 'Roofing Contractor',
+    },
+    {
+      name: 'Elite Insurance Group',
+      logoUrl: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none"><rect width="100" height="100" rx="20" fill="%230F172A"/><path d="M50 18L78 30V54C78 70 66 84 50 88C34 84 22 70 22 54V30L50 18Z" fill="%23F59E0B"/><path d="M44 58L34 48L38 44L44 50L60 34L64 38L44 58Z" fill="%230F172A"/></svg>',
+      desc: 'Commercial & Life Underwriters',
+    },
+    {
+      name: 'Sunshine Dental Care',
+      logoUrl: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none"><rect width="100" height="100" rx="20" fill="%23087F5B"/><circle cx="50" cy="50" r="26" fill="%23FEF08A"/><path d="M50 32C42 32 36 38 36 46C36 55 42 68 45 74C46 76 49 76 50 74C51 76 54 76 55 74C58 68 64 55 64 46C64 38 58 32 50 32Z" fill="%23087F5B"/></svg>',
+      desc: 'Cosmetic Dentistry',
+    },
+  ];
+
+  const handleLogoUrlChange = (value: string) => {
+    setBrandingLogoUrl(value);
+    const trimmed = value.trim();
+    if (!trimmed) {
+      setLogoTestStatus('idle');
+      setLogoErrorMsg('');
+    } else {
+      setLogoTestStatus('loading');
+      setLogoErrorMsg('');
+    }
+  };
+
+  // Test logo URL validity asynchronously when input changes
+  useEffect(() => {
+    const trimmed = brandingLogoUrl.trim();
+    if (!trimmed) return;
+
+    let cancelled = false;
+    const testImg = new Image();
+
+    testImg.onload = () => {
+      if (!cancelled) {
+        setLogoTestStatus('valid');
+        setLogoErrorMsg('');
+      }
+    };
+
+    testImg.onerror = () => {
+      if (!cancelled) {
+        setLogoTestStatus('error');
+        setLogoErrorMsg('Image failed to load. Please check the URL (must be PNG, JPG, SVG, or WebP).');
+      }
+    };
+
+    testImg.src = trimmed;
+
+    return () => {
+      cancelled = true;
+    };
+  }, [brandingLogoUrl]);
+
+  const handleSaveBranding = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanUrl = brandingLogoUrl.trim();
+    const cleanName = brandingName.trim() || 'My Business';
+
+    if (cleanUrl && logoTestStatus === 'error') {
+      setToastMessage('Cannot save branding: Image URL is invalid. Current branding preserved.');
+      return;
+    }
+
+    dispatch({
+      type: 'UPDATE_SETTINGS',
+      settings: {
+        businessName: cleanName,
+        logoUrl: cleanUrl || undefined,
+      },
+    });
+
+    setProfile(prev => ({ ...prev, businessName: cleanName }));
+    setToastMessage('Business branding applied across the entire CRM!');
+  };
+
+  const handleRemoveLogo = () => {
+    setBrandingLogoUrl('');
+    setLogoTestStatus('idle');
+    setLogoErrorMsg('');
+    dispatch({
+      type: 'UPDATE_SETTINGS',
+      settings: {
+        logoUrl: undefined,
+      },
+    });
+    setToastMessage('Logo removed. Monogram badge fallback is now active.');
+  };
+
+  const handleApplyPreset = (preset: typeof samplePresets[0]) => {
+    setBrandingName(preset.name);
+    setBrandingLogoUrl(preset.logoUrl);
+    dispatch({
+      type: 'UPDATE_SETTINGS',
+      settings: {
+        businessName: preset.name,
+        logoUrl: preset.logoUrl,
+      },
+    });
+    setProfile(prev => ({ ...prev, businessName: preset.name }));
+    setToastMessage(`Switched branding to "${preset.name}"`);
+  };
+
   const handleSaveProfile = (e: React.FormEvent) => {
     e.preventDefault();
     dispatch({ type: 'UPDATE_SETTINGS', settings: profile });
+    setBrandingName(profile.businessName);
     setToastMessage('Business profile details updated successfully');
   };
 
@@ -151,6 +349,16 @@ export default function Settings() {
       {/* Main Settings Navigation Tabs */}
       <div className="flex border-b border-surface-200 gap-6 overflow-x-auto">
         <button
+          onClick={() => setActiveSection('branding')}
+          className={`pb-3 text-sm font-semibold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap border-b-2 ${
+            activeSection === 'branding'
+              ? 'border-primary-600 text-primary-600'
+              : 'border-transparent text-surface-500 hover:text-surface-800'
+          }`}
+        >
+          <Palette size={16} /> Business Branding
+        </button>
+        <button
           onClick={() => setActiveSection('hours')}
           className={`pb-3 text-sm font-semibold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap border-b-2 ${
             activeSection === 'hours'
@@ -200,7 +408,311 @@ export default function Settings() {
         >
           <Bell size={16} /> Alerts & Notifications
         </button>
+        <button
+          onClick={() => setActiveSection('apikeys')}
+          className={`pb-3 text-sm font-semibold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap border-b-2 ${
+            activeSection === 'apikeys'
+              ? 'border-primary-600 text-primary-600'
+              : 'border-transparent text-surface-500 hover:text-surface-800'
+          }`}
+        >
+          <Key size={16} /> API Keys & Webhooks
+        </button>
       </div>
+
+      {/* SECTION: Business Branding */}
+      {activeSection === 'branding' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            {/* Branding Form */}
+            <div className="lg:col-span-7 space-y-6">
+              <form onSubmit={handleSaveBranding} className="card space-y-6 shadow-xs">
+                <div>
+                  <h3 className="text-base font-semibold text-surface-900 flex items-center gap-2">
+                    <Palette size={18} className="text-primary-600" />
+                    White-Label Business Branding
+                  </h3>
+                  <p className="text-xs text-surface-500 mt-1 leading-relaxed">
+                    Configure your business name and logo. This branding displays across the entire CRM, sidebar navigation, dashboard, login portal, and browser title.
+                  </p>
+                </div>
+
+                {/* Business Name Field */}
+                <div>
+                  <label className="block text-xs font-semibold text-surface-700 uppercase tracking-wider mb-1.5">
+                    Business Name
+                  </label>
+                  <input
+                    type="text"
+                    value={brandingName}
+                    onChange={e => setBrandingName(e.target.value)}
+                    placeholder="e.g. Apex Roofing"
+                    className="w-full px-3.5 py-2.5 bg-surface-50 border border-surface-200 rounded-xl text-sm font-medium text-surface-900 focus:bg-white focus:border-primary-500 transition-all outline-none"
+                    required
+                  />
+                  <p className="text-[11px] text-surface-500 mt-1">
+                    This name is the primary visible identity of your CRM application.
+                  </p>
+                </div>
+
+                {/* Business Logo URL Field */}
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="block text-xs font-semibold text-surface-700 uppercase tracking-wider">
+                      Business Logo URL
+                    </label>
+                    {logoTestStatus === 'valid' && (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
+                        <Check size={12} /> Image verified
+                      </span>
+                    )}
+                    {logoTestStatus === 'loading' && (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-surface-600 bg-surface-100 px-2 py-0.5 rounded-full">
+                        Checking URL...
+                      </span>
+                    )}
+                    {logoTestStatus === 'error' && (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-red-700 bg-red-50 px-2 py-0.5 rounded-full border border-red-200">
+                        <AlertCircle size={12} /> Invalid image
+                      </span>
+                    )}
+                  </div>
+                  <input
+                    type="url"
+                    value={brandingLogoUrl}
+                    onChange={e => handleLogoUrlChange(e.target.value)}
+                    placeholder="https://example.com/logo.png"
+                    className={`w-full px-3.5 py-2.5 bg-surface-50 border rounded-xl text-sm text-surface-900 focus:bg-white transition-all outline-none ${
+                      logoTestStatus === 'error'
+                        ? 'border-red-400 bg-red-50/20 focus:border-red-500'
+                        : 'border-surface-200 focus:border-primary-500'
+                    }`}
+                  />
+                  <p className="text-[11px] text-surface-500 mt-1">
+                    Add a direct image URL for your business logo. Supports PNG, JPG, JPEG, SVG, and WebP formats. Transparent PNG or SVG logos are recommended.
+                  </p>
+                  {logoErrorMsg && (
+                    <div className="mt-2 text-xs text-red-600 flex items-start gap-1.5 p-2.5 bg-red-50 rounded-lg border border-red-200">
+                      <AlertCircle size={14} className="flex-shrink-0 mt-0.5" />
+                      <span>{logoErrorMsg}</span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Instant Logo Canvas Preview */}
+                <div className="p-4 bg-surface-50 border border-surface-200 rounded-xl">
+                  <span className="block text-xs font-semibold text-surface-700 mb-2">
+                    Current Configured Logo
+                  </span>
+                  <div className="flex items-center gap-4">
+                    <div className="w-20 h-20 bg-white border border-surface-200 rounded-xl p-2 flex items-center justify-center shadow-xs overflow-hidden relative" style={{ backgroundImage: 'radial-gradient(#e5e7eb 1px, transparent 1px)', backgroundSize: '8px 8px' }}>
+                      <BusinessLogo
+                        logoUrl={brandingLogoUrl.trim() || undefined}
+                        businessName={brandingName}
+                        size="xl"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <span className="text-xs font-semibold text-surface-900 block">
+                        {brandingLogoUrl.trim() ? (logoTestStatus === 'error' ? 'Image error' : 'Custom Image Logo') : 'Monogram Badge (Default)'}
+                      </span>
+                      <p className="text-[11px] text-surface-500 max-w-xs">
+                        {brandingLogoUrl.trim()
+                          ? 'Rendered using object-contain with transparent canvas support.'
+                          : 'When no logo URL is provided, an initials monogram badge in emerald green is generated automatically.'}
+                      </p>
+                      {brandingLogoUrl.trim() && (
+                        <button
+                          type="button"
+                          onClick={handleRemoveLogo}
+                          className="inline-flex items-center gap-1 text-xs text-red-600 hover:text-red-700 font-semibold cursor-pointer pt-1"
+                        >
+                          <Trash2 size={13} /> Remove Custom Logo
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Actions */}
+                <div className="flex items-center gap-3 pt-2">
+                  <button
+                    type="submit"
+                    disabled={logoTestStatus === 'loading' || logoTestStatus === 'error'}
+                    className={`btn-primary flex items-center gap-2 cursor-pointer ${
+                      logoTestStatus === 'error' ? 'opacity-60 cursor-not-allowed' : ''
+                    }`}
+                  >
+                    <Save size={16} /> Save & Apply Branding
+                  </button>
+                  {brandingLogoUrl && (
+                    <button
+                      type="button"
+                      onClick={handleRemoveLogo}
+                      className="btn-secondary flex items-center gap-2 text-red-600 hover:text-red-700 hover:border-red-300 cursor-pointer"
+                    >
+                      <Trash2 size={15} /> Remove Logo
+                    </button>
+                  )}
+                </div>
+              </form>
+
+              {/* Sample Business Presets */}
+              <div className="card space-y-3 shadow-xs">
+                <div>
+                  <h4 className="text-xs font-semibold text-surface-900 uppercase tracking-wider flex items-center gap-1.5">
+                    <Sparkles size={14} className="text-amber-500" />
+                    Quick One-Click Demo Presets
+                  </h4>
+                  <p className="text-xs text-surface-500 mt-0.5">
+                    Click any preset to test white-label client branding instantly with valid SVG logos:
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  {samplePresets.map(preset => (
+                    <button
+                      key={preset.name}
+                      type="button"
+                      onClick={() => handleApplyPreset(preset)}
+                      className={`p-3 rounded-xl border text-left transition-all cursor-pointer flex flex-col gap-2 ${
+                        state.settings.businessName === preset.name
+                          ? 'border-primary-500 bg-primary-50/20 ring-1 ring-primary-500'
+                          : 'border-surface-200 hover:border-surface-300 hover:bg-surface-50'
+                      }`}
+                    >
+                      <div className="w-9 h-9 bg-white border border-surface-200 rounded-lg p-1 flex items-center justify-center shadow-2xs">
+                        <img src={preset.logoUrl} alt={preset.name} className="w-full h-full object-contain" />
+                      </div>
+                      <div>
+                        <span className="text-xs font-bold text-surface-900 block truncate">
+                          {preset.name}
+                        </span>
+                        <span className="text-[10px] text-surface-500 block">
+                          {preset.desc}
+                        </span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Live Branding Preview */}
+            <div className="lg:col-span-5 space-y-4">
+              <div className="card space-y-4 shadow-xs sticky top-20">
+                <div className="flex items-center justify-between border-b border-surface-200 pb-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-surface-900 flex items-center gap-1.5">
+                      <Eye size={16} className="text-primary-600" />
+                      Live Branding Preview
+                    </h3>
+                    <p className="text-[11px] text-surface-500 mt-0.5">
+                      Real-time view of your client-facing identity
+                    </p>
+                  </div>
+                  <span className="text-[10px] bg-primary-50 text-primary-700 font-semibold px-2 py-0.5 rounded-full border border-primary-100">
+                    Client View
+                  </span>
+                </div>
+
+                {/* 1. Expanded Sidebar Preview */}
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-semibold text-surface-600 uppercase tracking-wider block">
+                    1. Expanded Sidebar Placement
+                  </span>
+                  <div className="border border-surface-200 rounded-xl bg-white overflow-hidden shadow-xs">
+                    <div className="flex items-center justify-between h-14 px-3.5 border-b border-surface-100 bg-white">
+                      <div className="flex items-center gap-2.5 min-w-0 pr-2">
+                        <BusinessLogo
+                          logoUrl={brandingLogoUrl.trim() || undefined}
+                          businessName={brandingName}
+                          size="sm"
+                        />
+                        <div className="min-w-0">
+                          <span className="text-xs font-semibold text-surface-900 tracking-tight block truncate">
+                            {brandingName || 'Business Name'}
+                          </span>
+                          <span className="text-[9px] text-surface-500 uppercase tracking-wider block font-medium">
+                            Operations
+                          </span>
+                        </div>
+                      </div>
+                      <div className="p-1 rounded text-surface-400 border border-surface-100">
+                        <ChevronLeft size={14} />
+                      </div>
+                    </div>
+                    <div className="p-3 bg-surface-50/50 space-y-1">
+                      <div className="h-6 w-3/4 bg-primary-50 rounded-md border border-primary-100 flex items-center px-2 text-[10px] font-medium text-primary-800">
+                        Dashboard
+                      </div>
+                      <div className="h-6 w-1/2 bg-white rounded-md border border-surface-200 flex items-center px-2 text-[10px] text-surface-500">
+                        Leads
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 2. Collapsed Sidebar Preview */}
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-semibold text-surface-600 uppercase tracking-wider block">
+                    2. Collapsed Sidebar Placement (72px)
+                  </span>
+                  <div className="flex items-center gap-3">
+                    <div className="w-[72px] h-14 border border-surface-200 rounded-xl bg-white flex items-center justify-center shadow-xs">
+                      <BusinessLogo
+                        logoUrl={brandingLogoUrl.trim() || undefined}
+                        businessName={brandingName}
+                        size="sm"
+                      />
+                    </div>
+                    <span className="text-xs text-surface-500">
+                      Iconic monogram or logo badge when sidebar is collapsed
+                    </span>
+                  </div>
+                </div>
+
+                {/* 3. Login / PIN Screen Preview */}
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-semibold text-surface-600 uppercase tracking-wider block">
+                    3. Sign-In / PIN Screen Branding
+                  </span>
+                  <div className="border border-surface-200 rounded-xl bg-gradient-to-b from-surface-50 to-white p-5 text-center shadow-xs">
+                    <div className="flex justify-center mb-2.5">
+                      <BusinessLogo
+                        logoUrl={brandingLogoUrl.trim() || undefined}
+                        businessName={brandingName}
+                        size="lg"
+                      />
+                    </div>
+                    <h4 className="text-sm font-bold text-surface-900 tracking-tight">
+                      {brandingName || 'Business Name'}
+                    </h4>
+                    <p className="text-[10px] text-surface-500 mt-0.5">
+                      Business Operations & Lead Portal
+                    </p>
+                    <div className="mt-3.5 flex justify-center gap-1.5">
+                      {[1, 2, 3, 4, 5, 6].map(i => (
+                        <div
+                          key={i}
+                          className="w-4 h-4 rounded-full border border-surface-300 bg-surface-100"
+                        />
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* White-Label Guarantee Callout */}
+                <div className="p-3 bg-emerald-50/60 border border-emerald-100 rounded-xl flex items-start gap-2 text-xs text-emerald-900">
+                  <ShieldCheck size={16} className="text-emerald-700 flex-shrink-0 mt-0.5" />
+                  <p className="text-[11px] leading-relaxed">
+                    <strong>100% White-Label:</strong> External agency branding is completely hidden. The CRM presents strictly under your client's custom business name, logo, and identity.
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* SECTION: Business Hours */}
       {activeSection === 'hours' && (
@@ -638,11 +1150,430 @@ export default function Settings() {
         </div>
       )}
 
+      {/* SECTION: API Keys & Automations */}
+      {activeSection === 'apikeys' && (
+        <div className="space-y-6">
+          {/* Header Card */}
+          <div className="card p-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-surface-200">
+              <div>
+                <h4 className="text-base font-bold text-surface-900 flex items-center gap-2">
+                  <Key size={18} className="text-primary-600" /> External Automation API Keys
+                </h4>
+                <p className="text-xs text-surface-500 mt-0.5">
+                  Secure access keys for Vapi AI voice agents, Meta Ads, Make.com scenarios, and custom webhooks.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={loadApiKeys}
+                  disabled={loadingKeys}
+                  className="btn btn-secondary text-xs flex items-center gap-1.5 cursor-pointer"
+                  title="Refresh keys"
+                >
+                  <RefreshCw size={14} className={loadingKeys ? 'animate-spin' : ''} /> Refresh
+                </button>
+                <button
+                  onClick={() => setShowNewKeyModal(true)}
+                  className="btn btn-primary text-xs flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Plus size={14} /> Generate New Key
+                </button>
+              </div>
+            </div>
+
+            {/* Newly Created Key Alert Banner */}
+            {createdKeyData && (
+              <div className="mt-5 p-4 rounded-xl bg-amber-50 border border-amber-200">
+                <div className="flex items-start justify-between">
+                  <div className="space-y-1">
+                    <p className="text-xs font-bold text-amber-900 flex items-center gap-1.5">
+                      <AlertCircle size={14} className="text-amber-600" />
+                      New API Key Generated: {createdKeyData.name}
+                    </p>
+                    <p className="text-xs text-amber-700">
+                      Copy this key now. For security, it will not be displayed again.
+                    </p>
+                    <div className="flex items-center gap-2 mt-2">
+                      <code className="text-xs font-mono font-bold bg-white px-3 py-1.5 rounded-lg border border-amber-300 text-surface-900 select-all">
+                        {createdKeyData.rawKey}
+                      </code>
+                      <button
+                        onClick={() => {
+                          navigator.clipboard.writeText(createdKeyData.rawKey);
+                          setCopiedKey(true);
+                          setTimeout(() => setCopiedKey(false), 2000);
+                        }}
+                        className="btn btn-secondary text-xs py-1 px-2.5 flex items-center gap-1 cursor-pointer"
+                      >
+                        {copiedKey ? <Check size={12} className="text-green-600" /> : <Copy size={12} />}
+                        {copiedKey ? 'Copied!' : 'Copy'}
+                      </button>
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => setCreatedKeyData(null)}
+                    className="text-amber-500 hover:text-amber-700 text-xs font-semibold cursor-pointer"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* List of Active Keys */}
+            <div className="mt-5 space-y-3">
+              {apiKeys.length === 0 ? (
+                <div className="text-center py-8 text-surface-400 text-xs">
+                  No API keys generated yet. Click "Generate New Key" above.
+                </div>
+              ) : (
+                apiKeys.map(key => (
+                  <div
+                    key={key.id}
+                    className="flex flex-col sm:flex-row sm:items-center justify-between p-4 rounded-xl border border-surface-200 bg-surface-50/50 hover:bg-surface-50 transition-colors gap-3"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold text-sm text-surface-900">{key.name}</span>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          key.isActive ? 'bg-green-100 text-green-700' : 'bg-surface-200 text-surface-600'
+                        }`}>
+                          {key.isActive ? 'Active' : 'Disabled'}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-3 text-xs text-surface-500">
+                        <span className="font-mono bg-surface-200/60 px-1.5 py-0.5 rounded text-[11px] text-surface-700">
+                          {key.keyPrefix}
+                        </span>
+                        <span>•</span>
+                        <span>
+                          Last used: {key.lastUsedAt ? new Date(key.lastUsedAt).toLocaleDateString() + ' ' + new Date(key.lastUsedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Never'}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1 mt-1.5">
+                        {key.scopes.map(s => (
+                          <span key={s} className="px-2 py-0.5 rounded text-[10px] font-medium bg-primary-50 text-primary-700 border border-primary-200/60">
+                            {s}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 self-end sm:self-center">
+                      <button
+                        onClick={() => handleToggleKey(key.id, key.isActive)}
+                        className="btn btn-secondary text-xs py-1.5 px-3 cursor-pointer"
+                      >
+                        {key.isActive ? 'Disable' : 'Enable'}
+                      </button>
+                      <button
+                        onClick={() => handleDeleteKey(key.id)}
+                        className="btn btn-secondary text-xs py-1.5 px-2.5 text-danger-600 hover:bg-danger-50 hover:border-danger-200 cursor-pointer"
+                        title="Revoke key"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          {/* New Key Modal */}
+          {showNewKeyModal && (
+            <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm flex items-center justify-center p-4">
+              <div className="card p-6 w-full max-w-md bg-white shadow-2xl">
+                <h4 className="text-base font-bold text-surface-900 mb-1">Generate Automation API Key</h4>
+                <p className="text-xs text-surface-500 mb-4">
+                  External agents and webhooks must send this key in the <code className="bg-surface-100 px-1 py-0.5 rounded font-mono">X-API-Key</code> header.
+                </p>
+
+                <form onSubmit={handleCreateApiKey} className="space-y-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-surface-700 mb-1">
+                      Integration Name <span className="text-danger-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="e.g. Vapi AI Receptionist, Meta Lead Form"
+                      value={newKeyName}
+                      onChange={e => setNewKeyName(e.target.value)}
+                      className="input text-xs w-full"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-surface-700 mb-1.5">
+                      Allowed Scopes (Permissions)
+                    </label>
+                    <div className="space-y-2 border border-surface-200 rounded-xl p-3 bg-surface-50 max-h-48 overflow-y-auto">
+                      {[
+                        { scope: 'all', label: 'Full Access (all endpoints)' },
+                        { scope: 'calls:ingest', label: 'calls:ingest (Vapi/Telnyx transcripts & audio)' },
+                        { scope: 'leads:write', label: 'leads:write (Meta/Google Ads lead forms)' },
+                        { scope: 'appointments:write', label: 'appointments:write (Booking via voice/SMS)' },
+                        { scope: 'automations:report', label: 'automations:report (Make.com/Zapier logs)' },
+                        { scope: 'costs:ingest', label: 'costs:ingest (Token & telephony billing)' },
+                      ].map(item => (
+                        <label key={item.scope} className="flex items-center gap-2 text-xs text-surface-700 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={newKeyScopes.includes(item.scope)}
+                            onChange={e => {
+                              if (item.scope === 'all') {
+                                setNewKeyScopes(e.target.checked ? ['all'] : []);
+                              } else {
+                                const withoutAll = newKeyScopes.filter(s => s !== 'all');
+                                if (e.target.checked) {
+                                  setNewKeyScopes([...withoutAll, item.scope]);
+                                } else {
+                                  setNewKeyScopes(withoutAll.filter(s => s !== item.scope));
+                                }
+                              }
+                            }}
+                            className="rounded text-primary-600 cursor-pointer"
+                          />
+                          <span className="font-mono text-[11px] text-primary-700 font-semibold">{item.scope}</span>
+                          <span className="text-surface-500 text-[11px]">- {item.label.split('(')[1]?.replace(')', '') || item.label}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end gap-2 pt-3 border-t border-surface-200">
+                    <button
+                      type="button"
+                      onClick={() => setShowNewKeyModal(false)}
+                      className="btn btn-secondary text-xs cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="btn btn-primary text-xs cursor-pointer"
+                    >
+                      Generate Key
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          )}
+
+          {/* Webhook Endpoints & Cheat Sheet */}
+          <div className="card p-6">
+            <h4 className="text-base font-bold text-surface-900 flex items-center gap-2 mb-1">
+              <Terminal size={18} className="text-primary-600" /> Automation Endpoints & Webhooks
+            </h4>
+            <p className="text-xs text-surface-500 mb-4">
+              Configure your external AI voice agents, forms, and automation platforms with these ready-to-use payloads.
+            </p>
+
+            {/* Tabs for cheat sheets */}
+            <div className="flex gap-2 border-b border-surface-200 pb-2 mb-4 overflow-x-auto">
+              {[
+                { id: 'vapi', label: 'Vapi / Telnyx Calls' },
+                { id: 'meta', label: 'Meta / Google Ads Leads' },
+                { id: 'appointment', label: 'Appointment Booking' },
+                { id: 'stage', label: 'Pipeline Stage Move' },
+                { id: 'make', label: 'Make / Zapier Logs' },
+                { id: 'cost', label: 'Cost / Token Usage' },
+              ].map(tab => (
+                <button
+                  key={tab.id}
+                  onClick={() => setSelectedCheatSheet(tab.id as any)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                    selectedCheatSheet === tab.id
+                      ? 'bg-primary-600 text-white'
+                      : 'bg-surface-100 text-surface-600 hover:bg-surface-200'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Cheat Sheet Code Blocks */}
+            <div className="bg-[#1e1e2e] text-[#cdd6f4] p-4 rounded-xl text-xs font-mono overflow-x-auto space-y-2">
+              {selectedCheatSheet === 'vapi' && (
+                <>
+                  <div className="text-emerald-400 font-bold"># Ingest Call Transcript & Objections from Vapi / Telnyx Voice Agent</div>
+                  <div>POST /api/calls/ingest</div>
+                  <div className="text-surface-400">Headers: X-API-Key: oli_live_vapi_agent_...</div>
+                  <div className="text-surface-300">
+{`{
+  "customerName": "Robert Vance",
+  "phoneNumber": "+15552349988",
+  "direction": "inbound",
+  "aiAgent": "Sara - AI Receptionist",
+  "duration": 142,
+  "cost": 0.08,
+  "outcome": "answered",
+  "transcript": "Caller inquired about dental implant consultation fees...",
+  "customerIntent": "Inquiry regarding implant cost",
+  "questionsAndObjections": ["Is sedation available?", "Insurance coverage?"],
+  "nextAction": "Doctor to review x-rays before consultation",
+  "bookedAppointment": {
+    "type": "Implant Consultation",
+    "date": "2026-11-25",
+    "time": "11:00 AM"
+  }
+}`}
+                  </div>
+                </>
+              )}
+
+              {selectedCheatSheet === 'meta' && (
+                <>
+                  <div className="text-emerald-400 font-bold"># Inbound Lead Webhook (Meta Ads / Website / Zapier)</div>
+                  <div>POST /api/leads</div>
+                  <div className="text-surface-400">Headers: X-API-Key: oli_live_meta_ads_...</div>
+                  <div className="text-surface-300">
+{`{
+  "name": "Jessica Taylor",
+  "phone": "+1 (555) 777-1234",
+  "email": "jessica.t@example.com",
+  "source": "meta_ads",
+  "urgency": "high",
+  "customerIntent": "Teeth whitening promotion promo inquiry"
+}`}
+                  </div>
+                </>
+              )}
+
+              {selectedCheatSheet === 'appointment' && (
+                <>
+                  <div className="text-emerald-400 font-bold"># Direct Booking (Auto-creates lead & advances pipeline to meeting_booked)</div>
+                  <div>POST /api/appointments</div>
+                  <div className="text-surface-400">Headers: X-API-Key: oli_live_vapi_agent_...</div>
+                  <div className="text-surface-300">
+{`{
+  "customerName": "Michael Scott",
+  "phone": "+1 (555) 321-4567",
+  "type": "Orthodontic Evaluation",
+  "date": "2026-11-26",
+  "time": "02:30 PM",
+  "duration": 45
+}`}
+                  </div>
+                </>
+              )}
+
+              {selectedCheatSheet === 'stage' && (
+                <>
+                  <div className="text-emerald-400 font-bold"># Advance Pipeline Stage (Triggers Won Deal & Activity Log automatically)</div>
+                  <div>POST /api/leads/:leadId/stage</div>
+                  <div className="text-surface-400">Headers: X-API-Key: oli_live_master_...</div>
+                  <div className="text-surface-300">
+{`{
+  "stage": "deal_won"  // or "contacted", "responded", "follow_up", "meeting_booked"
+}`}
+                  </div>
+                </>
+              )}
+
+              {selectedCheatSheet === 'make' && (
+                <>
+                  <div className="text-emerald-400 font-bold"># Make.com / n8n Automation Execution Log</div>
+                  <div>POST /api/automations/auto-001/executions</div>
+                  <div className="text-surface-400">Headers: X-API-Key: oli_live_make_com_...</div>
+                  <div className="text-surface-300">
+{`{
+  "status": "success",
+  "relatedCustomer": "David Kim",
+  "message": "Automated SMS confirmation dispatched via Twilio gateway."
+}`}
+                  </div>
+                </>
+              )}
+
+              {selectedCheatSheet === 'cost' && (
+                <>
+                  <div className="text-emerald-400 font-bold"># Log Usage / Token Billing</div>
+                  <div>POST /api/costs</div>
+                  <div className="text-surface-400">Headers: X-API-Key: oli_live_master_...</div>
+                  <div className="text-surface-300">
+{`{
+  "category": "AI Voice",
+  "provider": "Vapi",
+  "amount": 0.12,
+  "description": "Voice conversation synth (2.4 min)",
+  "usageQuantity": 144,
+  "usageUnit": "seconds"
+}`}
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Recent API Key Activity Logs */}
+          <div className="card p-6">
+            <h4 className="text-base font-bold text-surface-900 flex items-center gap-2 mb-1">
+              <ShieldCheck size={18} className="text-primary-600" /> Recent Automation Audit Logs
+            </h4>
+            <p className="text-xs text-surface-500 mb-4">
+              Live audit trail of requests authenticated via external API keys.
+            </p>
+
+            <div className="overflow-x-auto border border-surface-200 rounded-xl">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-surface-50 text-surface-600 border-b border-surface-200 uppercase text-[10px] tracking-wider">
+                  <tr>
+                    <th className="py-2.5 px-4 font-semibold">Status</th>
+                    <th className="py-2.5 px-4 font-semibold">Endpoint</th>
+                    <th className="py-2.5 px-4 font-semibold">Method</th>
+                    <th className="py-2.5 px-4 font-semibold">Action / Note</th>
+                    <th className="py-2.5 px-4 font-semibold">IP</th>
+                    <th className="py-2.5 px-4 font-semibold">Time</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-surface-100">
+                  {apiKeyLogs.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-6 text-center text-surface-400">
+                        No external API requests logged yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    apiKeyLogs.map(log => (
+                      <tr key={log.id} className="hover:bg-surface-50/60">
+                        <td className="py-2.5 px-4">
+                          <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                            log.statusCode >= 200 && log.statusCode < 300
+                              ? 'bg-green-100 text-green-700'
+                              : log.statusCode === 403
+                              ? 'bg-amber-100 text-amber-700'
+                              : 'bg-red-100 text-red-700'
+                          }`}>
+                            {log.statusCode}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-4 font-mono font-medium text-surface-800">{log.endpoint}</td>
+                        <td className="py-2.5 px-4 font-mono font-bold text-surface-600">{log.method}</td>
+                        <td className="py-2.5 px-4 text-surface-600">{log.action || log.payloadSummary || '-'}</td>
+                        <td className="py-2.5 px-4 font-mono text-[11px] text-surface-500">{log.ipAddress || '-'}</td>
+                        <td className="py-2.5 px-4 text-surface-500 whitespace-nowrap">
+                          {new Date(log.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Managed System Separation Footer Notice */}
       <div className="p-4 rounded-2xl bg-surface-50 border border-surface-200/70 flex items-start gap-3">
         <ShieldCheck size={18} className="text-primary-600 flex-shrink-0 mt-0.5" />
         <p className="text-xs text-surface-500 leading-relaxed">
-          <strong>Security & Stability Architecture:</strong> Vapi agent system prompts, Make.com orchestration hooks, API tokens, and telephony carrier gateways are managed and protected by Olioceta to ensure 24/7 uptime without risk of broken business logic.
+          <strong>Security & Stability Architecture:</strong> Automated agent system prompts, orchestration hooks, API tokens, and telephony carrier gateways are managed and protected on isolated enterprise cloud infrastructure to ensure 24/7 uptime without risk of broken business logic.
         </p>
       </div>
 

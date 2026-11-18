@@ -1,4 +1,5 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useCRM } from '@/context/CRMContext';
 import {
   StatusBadge,
@@ -27,6 +28,8 @@ import {
   CalendarRange,
   ArrowRight,
   Info,
+  Filter,
+  X,
 } from 'lucide-react';
 import type { Appointment, AppointmentStatus, Lead } from '@/types';
 
@@ -34,11 +37,29 @@ type CalendarViewMode = 'day' | 'week' | 'month' | 'list';
 
 export default function Meetings() {
   const { state, dispatch } = useCRM();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const statusParam = searchParams.get('status');
+  const viewParam = searchParams.get('view');
+  const periodParam = searchParams.get('period');
 
   // Active view: 'day' | 'week' | 'month' | 'list'
-  const [viewMode, setViewMode] = useState<CalendarViewMode>('week');
-  const [activeStatusFilter, setActiveStatusFilter] = useState<string>('all');
+  const [viewMode, setViewMode] = useState<CalendarViewMode>(() => {
+    if (viewParam && ['day', 'week', 'month', 'list'].includes(viewParam)) {
+      return viewParam as CalendarViewMode;
+    }
+    return statusParam ? 'list' : 'week';
+  });
+  const [activeStatusFilter, setActiveStatusFilter] = useState<string>(() => statusParam || 'all');
   const [searchQuery, setSearchQuery] = useState('');
+
+  useEffect(() => {
+    if (statusParam) {
+      setActiveStatusFilter(statusParam);
+    }
+    if (viewParam && ['day', 'week', 'month', 'list'].includes(viewParam)) {
+      setViewMode(viewParam as CalendarViewMode);
+    }
+  }, [statusParam, viewParam]);
 
   // Selected date anchor (anchor to Nov 11, 2026 for demo availability)
   const [currentDate, setCurrentDate] = useState<Date>(new Date(2026, 10, 11));
@@ -415,12 +436,45 @@ export default function Meetings() {
         </div>
       </div>
 
+      {/* ─── Active Dashboard Filter Banner ─── */}
+      {(statusParam || periodParam) && (
+        <div className="flex items-center justify-between p-3 px-4 rounded-xl bg-[#EAF5EF] border border-[#087F5B]/20 text-xs text-[#075C46] shadow-xs">
+          <div className="flex items-center gap-2">
+            <Filter size={14} className="text-[#087F5B]" />
+            <span>
+              Applied Dashboard Filter:{' '}
+              <strong>{statusParam ? `${statusParam.toUpperCase()} Appointments` : 'Filtered Appointments'}</strong>
+              {periodParam ? ` • Reporting Period: ${periodParam.replace(/_/g, ' ')}` : ''}
+            </span>
+          </div>
+          <button
+            onClick={() => {
+              setSearchParams({}, { replace: true });
+              setActiveStatusFilter('all');
+            }}
+            className="text-xs font-semibold text-[#087F5B] hover:text-[#075C46] underline flex items-center gap-1 cursor-pointer"
+          >
+            <X size={13} />
+            <span>Clear Filter & Show All</span>
+          </button>
+        </div>
+      )}
+
       {/* ─── Filters & Search Toolbar ─── */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-white p-3 rounded-xl border border-[#E8ECE8] shadow-[0_1px_2px_rgba(23,28,25,0.02)]">
         <TabGroup
           tabs={statusTabs}
           activeTab={activeStatusFilter}
-          onChange={setActiveStatusFilter}
+          onChange={(key) => {
+            setActiveStatusFilter(key);
+            const next = new URLSearchParams(searchParams);
+            if (key === 'all') {
+              next.delete('status');
+            } else {
+              next.set('status', key);
+            }
+            setSearchParams(next, { replace: true });
+          }}
         />
 
         <div className="flex items-center gap-2">

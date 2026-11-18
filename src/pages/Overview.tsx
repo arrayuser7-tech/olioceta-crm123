@@ -1,18 +1,25 @@
 import { useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   LineChart, Line, BarChart, Bar, PieChart, Pie, Cell,
-  XAxis, YAxis, Tooltip, CartesianGrid, ResponsiveContainer,
+  XAxis, YAxis, Tooltip, CartesianGrid, ResponsiveContainer, LabelList,
 } from 'recharts';
 import {
   DollarSign, Users, Calendar, Trophy, TrendingUp, CreditCard,
   Phone, MessageSquare, CheckCircle2, PhoneMissed, AlertTriangle,
   Clock, Flame, Snowflake, Sun, ChevronDown, Sparkles, ArrowUpRight,
-  ShieldCheck, RefreshCw,
+  ShieldCheck, RefreshCw, ChevronRight, Mail, Tag, MapPin, Check, XCircle,
 } from 'lucide-react';
+import { Modal, StatusBadge } from '@/components/ui';
+import type { Lead, Appointment, LeadTemperature, AppointmentStatus } from '@/types';
 import { useCRM } from '@/context/CRMContext';
 import {
-  getMonthlyRevenue, getMonthlyCosts, getLeadsBySource, getConversionFunnel,
+  getMonthlyCosts, getLeadsBySource,
 } from '@/data/demo-data';
+import {
+  getTotalWonRevenue, getWonDeals, getPendingPipelineValue,
+  getConversionRate, getRevenueChartData,
+} from '@/utils/crmCalculations';
 
 // ─── Design Tokens ───
 const THEME = {
@@ -39,7 +46,7 @@ const THEME = {
 const SOURCE_PALETTE = ['#087F5B', '#4778A8', '#B7791F', '#737B75', '#16865D', '#9AA19B'];
 
 function fmt(n: number) {
-  return '$' + n.toLocaleString('en-US');
+  return '$' + Math.round(n).toLocaleString('en-US');
 }
 
 function timeAgo(dateStr: string) {
@@ -53,6 +60,19 @@ function timeAgo(dateStr: string) {
   if (hrs < 24) return `${hrs}h ago`;
   const days = Math.floor(hrs / 24);
   return `${days}d ago`;
+}
+
+function getSourceKey(label: string): string {
+  const map: Record<string, string> = {
+    'Meta Ads': 'meta_ads',
+    'Google Ads': 'google_ads',
+    'Website': 'website',
+    'Direct Calls': 'direct_call',
+    'WhatsApp': 'whatsapp',
+    'Referrals': 'referral',
+    'Manual': 'manual',
+  };
+  return map[label] || label.toLowerCase().replace(/\s+/g, '_');
 }
 
 // Custom tooltip matching Linear/Stripe design standards
@@ -72,15 +92,12 @@ function CustomChartTooltip({ active, payload, label }: any) {
       </p>
       <div className="space-y-1">
         {payload.map((entry: any, index: number) => {
-          const isCash = entry.dataKey === 'cashCollected' || entry.name?.toLowerCase().includes('cash');
-          const isContract = entry.dataKey === 'contractValue' || entry.name?.toLowerCase().includes('contract');
-          const displayName = isCash
-            ? 'Cash Collected'
-            : isContract
-            ? 'Contract Value'
-            : entry.name;
-          const displayVal = typeof entry.value === 'number' && entry.value > 100
-            ? fmt(entry.value)
+          const isCount = entry.dataKey === 'count' || entry.name === 'Count' || entry.name === 'Leads';
+          const displayName = entry.name || (isCount ? 'Leads' : 'Revenue Generated');
+          const displayVal = typeof entry.value === 'number'
+            ? isCount
+              ? `${entry.value.toLocaleString()} leads`
+              : fmt(entry.value)
             : entry.value;
 
           return (
@@ -101,14 +118,118 @@ function CustomChartTooltip({ active, payload, label }: any) {
   );
 }
 
-export default function Overview() {
-  const { state } = useCRM();
-  const [dateRange, setDateRange] = useState('current_month');
+// Dedicated tooltip for Lead Conversion Funnel showing non-dollar stage counts
+function FunnelTooltip({ active, payload, label }: any) {
+  if (!active || !payload || !payload.length) return null;
+  const entry = payload[0];
+  const count = typeof entry.value === 'number' ? entry.value : Number(entry.value) || 0;
+  const stage = label || entry.payload?.stage || 'Stage';
 
-  const revenueData = useMemo(() => getMonthlyRevenue(), []);
+  let stageLabel = `${count} ${stage}`;
+  if (stage === 'Leads') {
+    stageLabel = `${count} ${count === 1 ? 'Lead' : 'Leads'}`;
+  } else if (stage === 'Contacted') {
+    stageLabel = `${count} Contacted`;
+  } else if (stage === 'Responded') {
+    stageLabel = `${count} Responded`;
+  } else if (stage === 'Meeting Booked') {
+    stageLabel = `${count} ${count === 1 ? 'Meeting Booked' : 'Meetings Booked'}`;
+  } else if (stage === 'Deal Won') {
+    stageLabel = `${count} ${count === 1 ? 'Deal Won' : 'Deals Won'}`;
+  }
+
+  return (
+    <div
+      style={{
+        backgroundColor: '#FFFFFF',
+        borderColor: '#E8ECE8',
+        boxShadow: '0 4px 12px rgba(23, 28, 25, 0.08)',
+      }}
+      className="p-3 rounded-lg border text-xs min-w-[170px]"
+    >
+      <p style={{ color: '#737B75' }} className="font-medium mb-1.5 uppercase tracking-wider text-[10px]">
+        {stage}
+      </p>
+      <div className="flex items-center justify-between gap-3">
+        <span className="flex items-center gap-1.5 text-[#737B75]">
+          <span
+            className="w-2.5 h-2.5 rounded-full"
+            style={{ backgroundColor: entry.color || entry.fill || '#087F5B' }}
+          />
+          Volume
+        </span>
+        <span className="font-mono font-semibold text-[#171C19] text-xs">
+          {stageLabel}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+export default function Overview() {
+  const { state, dispatch } = useCRM();
+  const navigate = useNavigate();
+  const [dateRange, setDateRange] = useState('current_month');
+  const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
+  const [selectedAppointmentId, setSelectedAppointmentId] = useState<string | null>(null);
+
+  const activeLead = useMemo(() => {
+    return selectedLeadId ? state.leads.find(l => l.id === selectedLeadId) || null : null;
+  }, [selectedLeadId, state.leads]);
+
+  const activeAppointment = useMemo(() => {
+    return selectedAppointmentId ? state.appointments.find(a => a.id === selectedAppointmentId) || null : null;
+  }, [selectedAppointmentId, state.appointments]);
+
+  const handleUpdateLeadTemperature = (lead: Lead, temp: LeadTemperature) => {
+    const updated: Lead = { ...lead, temperature: temp };
+    dispatch({ type: 'UPDATE_LEAD', lead: updated });
+  };
+
+  const handleUpdateAppointmentStatus = (apt: Appointment, status: AppointmentStatus) => {
+    const updated: Appointment = {
+      ...apt,
+      status,
+      outcome: status === 'completed' && !apt.outcome ? 'Consultation completed successfully.' : apt.outcome,
+    };
+    dispatch({ type: 'UPDATE_APPOINTMENT', appointment: updated });
+  };
+
+  // Canonical calculations derived directly from centralized state
+  const totalWonRevenue = useMemo(() => getTotalWonRevenue(state.deals), [state.deals]);
+  const wonDeals = useMemo(() => getWonDeals(state.deals), [state.deals]);
+  const pendingPipeline = useMemo(() => getPendingPipelineValue(state.deals), [state.deals]);
+  const totalExpenses = useMemo(() => state.costs.reduce((sum, c) => sum + (c.amount || 0), 0), [state.costs]);
+  const conversionRate = useMemo(() => getConversionRate(wonDeals.length, state.leads.length), [wonDeals.length, state.leads.length]);
+
+  const revenueData = useMemo(() => getRevenueChartData(state.deals, dateRange), [state.deals, dateRange]);
   const costsData = useMemo(() => getMonthlyCosts(), []);
   const leadsBySource = useMemo(() => getLeadsBySource(), []);
-  const funnelData = useMemo(() => getConversionFunnel(), []);
+  const funnelData = useMemo(() => {
+    const leadCount = state.leads.length || 12;
+    const contactedLeads = state.leads.filter(l =>
+      l.pipelineStage !== 'leads' || l.status !== 'new' || (l.stageHistory && l.stageHistory.length > 1)
+    ).length;
+    const contactedCount = contactedLeads || Math.round(leadCount * 0.83);
+
+    const respondedLeads = state.leads.filter(l =>
+      ['responded', 'qualified', 'converted'].includes(l.status) ||
+      ['responded', 'follow_up', 'meeting_booked', 'deal_won'].includes(l.pipelineStage) ||
+      (l.stageHistory && l.stageHistory.some(s => ['responded', 'meeting_booked', 'deal_won'].includes(s)))
+    ).length;
+    const respondedCount = respondedLeads || Math.round(contactedCount * 0.7);
+
+    const apptCount = state.appointments.length || 7;
+    const wonCount = wonDeals.length;
+
+    return [
+      { stage: 'Leads', count: leadCount },
+      { stage: 'Contacted', count: contactedCount },
+      { stage: 'Responded', count: respondedCount },
+      { stage: 'Meeting Booked', count: apptCount },
+      { stage: 'Deal Won', count: wonCount },
+    ];
+  }, [state.leads, state.appointments.length, wonDeals.length]);
 
   const recentLeads = useMemo(() => {
     const now = new Date();
@@ -144,7 +265,7 @@ export default function Overview() {
             Dashboard
           </h2>
           <p className="text-xs text-[#737B75] mt-0.5">
-            Executive financial intelligence and automated customer operations
+            {state.settings.businessName} — Financial intelligence and automated operations
           </p>
         </div>
 
@@ -173,55 +294,65 @@ export default function Overview() {
 
       {/* ─── Financial Summary: Primary Financial Metrics ─── */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {/* Metric 1: Closed-Won Contract Value */}
-        <div className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-[0_1px_3px_rgba(23,28,25,0.03)] hover:border-[#D0D7D0] transition-colors">
+        {/* Metric 1: Total Revenue Generated */}
+        <div
+          onClick={() => navigate(`/deals?status=won&period=${dateRange}`)}
+          className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-[0_1px_3px_rgba(23,28,25,0.03)] hover:border-[#087F5B] hover:shadow-md transition-all cursor-pointer group"
+          title="Click to view all closed-won deals"
+        >
           <div className="flex items-center justify-between mb-2">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#737B75]">
-              Total Contract Value
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#737B75] group-hover:text-[#087F5B] transition-colors flex items-center gap-1.5">
+              Total Revenue Generated
+              <ArrowUpRight size={13} className="text-[#9AA19B] group-hover:text-[#087F5B] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
             </span>
-            <span className="text-[11px] font-medium text-[#737B75] bg-[#F5F6F4] px-2 py-0.5 rounded border border-[#E8ECE8]">
-              Agreed Commitments
+            <span className="text-[11px] font-medium text-[#075C46] bg-[#EAF5EF] px-2 py-0.5 rounded border border-[#087F5B]/20 group-hover:bg-[#087F5B] group-hover:text-white transition-colors">
+              {wonDeals.length} Won Deal{wonDeals.length === 1 ? '' : 's'} →
             </span>
           </div>
 
           <div className="flex items-baseline gap-3 my-1">
             <span className="text-3xl sm:text-4xl font-semibold text-[#171C19] tracking-tight font-mono">
-              {fmt(8500)}
+              {fmt(totalWonRevenue)}
             </span>
             <span className="text-xs font-medium text-[#16865D] flex items-center gap-0.5">
-              <ArrowUpRight size={14} /> +9.0% vs Oct
+              <Check size={14} /> Finalized Value
             </span>
           </div>
 
           <p className="text-xs text-[#737B75] mt-2 leading-relaxed">
-            Closed-won signed deal value generated through active sales pipeline.
+            Closed-won signed contract value generated through active sales pipeline. Click to inspect won deals.
           </p>
         </div>
 
-        {/* Metric 2: Actual Cash Collected */}
-        <div className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-[0_1px_3px_rgba(23,28,25,0.03)] hover:border-[#D0D7D0] transition-colors relative overflow-hidden">
-          <div className="absolute top-0 left-0 right-0 h-[2px] bg-[#087F5B]" />
+        {/* Metric 2: Pending Pipeline Potential */}
+        <div
+          onClick={() => navigate(`/deals?status=pending&period=${dateRange}`)}
+          className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-[0_1px_3px_rgba(23,28,25,0.03)] hover:border-[#B7791F] hover:shadow-md transition-all relative overflow-hidden cursor-pointer group"
+          title="Click to view pending pipeline deals"
+        >
+          <div className="absolute top-0 left-0 right-0 h-[2px] bg-[#B7791F]" />
 
           <div className="flex items-center justify-between mb-2">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#087F5B]">
-              Actual Cash Collected
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#B7791F] flex items-center gap-1.5">
+              Pending Pipeline Potential
+              <ArrowUpRight size={13} className="text-[#B7791F] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
             </span>
-            <span className="text-[11px] font-medium text-[#075C46] bg-[#EAF5EF] px-2 py-0.5 rounded border border-[#087F5B]/20">
-              Cleared Bank Deposits
+            <span className="text-[11px] font-medium text-[#975A16] bg-[#FBF4E8] px-2 py-0.5 rounded border border-[#B7791F]/20 group-hover:bg-[#B7791F] group-hover:text-white transition-colors">
+              {state.deals.filter(d => d.status === 'pending').length} Awaiting Decision →
             </span>
           </div>
 
           <div className="flex items-baseline gap-3 my-1">
             <span className="text-3xl sm:text-4xl font-semibold text-[#171C19] tracking-tight font-mono">
-              {fmt(1200)}
+              {fmt(pendingPipeline)}
             </span>
             <span className="text-xs text-[#737B75]">
-              14.1% of pipeline value
+              Active opportunities
             </span>
           </div>
 
           <p className="text-xs text-[#737B75] mt-2 leading-relaxed">
-            Directly received customer payments. Distinguished from outstanding contract balance.
+            Potential contract value for deals pending consultation completion or owner review. Click to inspect.
           </p>
         </div>
       </div>
@@ -229,108 +360,150 @@ export default function Overview() {
       {/* ─── Supporting Operational Metrics Grid ─── */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
         {/* New Leads */}
-        <div className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-[0_1px_2px_rgba(23,28,25,0.02)] hover:border-[#D0D7D0] transition-colors">
-          <span className="text-[11px] font-medium uppercase tracking-wide text-[#737B75] block mb-1">
-            New Leads
-          </span>
+        <div
+          onClick={() => navigate(`/leads?period=${dateRange}`)}
+          className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-[0_1px_2px_rgba(23,28,25,0.02)] hover:border-[#087F5B] hover:shadow-xs transition-all cursor-pointer group"
+          title="Click to view all leads"
+        >
+          <div className="flex items-center justify-between mb-1">
+            <span className="text-[11px] font-medium uppercase tracking-wide text-[#737B75] group-hover:text-[#087F5B] transition-colors">
+              New Leads
+            </span>
+            <ArrowUpRight size={12} className="text-[#9AA19B] group-hover:text-[#087F5B] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
+          </div>
           <div className="flex items-baseline justify-between">
             <span className="text-2xl font-semibold text-[#171C19] tracking-tight font-mono">
-              12
+              {state.leads.length}
             </span>
             <span className="text-[11px] font-medium text-[#16865D]">
-              +15%
-            </span>
-          </div>
-          <span className="text-[11px] text-[#9AA19B] block mt-1">This month</span>
-        </div>
-
-        {/* Appointments */}
-        <div className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-[0_1px_2px_rgba(23,28,25,0.02)] hover:border-[#D0D7D0] transition-colors">
-          <span className="text-[11px] font-medium uppercase tracking-wide text-[#737B75] block mb-1">
-            Appointments
-          </span>
-          <div className="flex items-baseline justify-between">
-            <span className="text-2xl font-semibold text-[#171C19] tracking-tight font-mono">
-              7
-            </span>
-            <span className="text-[11px] text-[#737B75]">
               Active
             </span>
           </div>
-          <span className="text-[11px] text-[#9AA19B] block mt-1">Booked schedule</span>
+          <span className="text-[11px] text-[#9AA19B] group-hover:text-[#087F5B] block mt-1 transition-colors">Total inquiries →</span>
+        </div>
+
+        {/* Appointments */}
+        <div
+          onClick={() => navigate(`/meetings?period=${dateRange}`)}
+          className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-[0_1px_2px_rgba(23,28,25,0.02)] hover:border-[#087F5B] hover:shadow-xs transition-all cursor-pointer group"
+          title="Click to view all appointments in schedule"
+        >
+          <div className="flex items-center justify-between mb-1">
+            <span className="text-[11px] font-medium uppercase tracking-wide text-[#737B75] group-hover:text-[#087F5B] transition-colors">
+              Appointments
+            </span>
+            <ArrowUpRight size={12} className="text-[#9AA19B] group-hover:text-[#087F5B] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
+          </div>
+          <div className="flex items-baseline justify-between">
+            <span className="text-2xl font-semibold text-[#171C19] tracking-tight font-mono">
+              {state.appointments.length}
+            </span>
+            <span className="text-[11px] text-[#737B75]">
+              Booked
+            </span>
+          </div>
+          <span className="text-[11px] text-[#9AA19B] group-hover:text-[#087F5B] block mt-1 transition-colors">Schedule total →</span>
         </div>
 
         {/* Deals Won */}
-        <div className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-[0_1px_2px_rgba(23,28,25,0.02)] hover:border-[#D0D7D0] transition-colors">
-          <span className="text-[11px] font-medium uppercase tracking-wide text-[#737B75] block mb-1">
-            Deals Won
-          </span>
+        <div
+          onClick={() => navigate(`/deals?status=won&period=${dateRange}`)}
+          className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-[0_1px_2px_rgba(23,28,25,0.02)] hover:border-[#087F5B] hover:shadow-xs transition-all cursor-pointer group"
+          title="Click to view all won deals"
+        >
+          <div className="flex items-center justify-between mb-1">
+            <span className="text-[11px] font-medium uppercase tracking-wide text-[#737B75] group-hover:text-[#087F5B] transition-colors">
+              Deals Won
+            </span>
+            <ArrowUpRight size={12} className="text-[#9AA19B] group-hover:text-[#087F5B] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
+          </div>
           <div className="flex items-baseline justify-between">
             <span className="text-2xl font-semibold text-[#171C19] tracking-tight font-mono">
-              1
+              {wonDeals.length}
             </span>
-            <span className="text-[11px] text-[#737B75] font-mono">
-              {fmt(1200)}
+            <span className="text-[11px] text-[#087F5B] font-mono font-semibold">
+              {fmt(totalWonRevenue)}
             </span>
           </div>
-          <span className="text-[11px] text-[#9AA19B] block mt-1">Closed contract</span>
+          <span className="text-[11px] text-[#9AA19B] group-hover:text-[#087F5B] block mt-1 transition-colors">Closed contracts →</span>
         </div>
 
         {/* Conversion Rate */}
-        <div className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-[0_1px_2px_rgba(23,28,25,0.02)] hover:border-[#D0D7D0] transition-colors">
-          <span className="text-[11px] font-medium uppercase tracking-wide text-[#737B75] block mb-1">
-            Conversion Rate
-          </span>
+        <div
+          onClick={() => navigate(`/analytics?section=funnel&period=${dateRange}`)}
+          className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-[0_1px_2px_rgba(23,28,25,0.02)] hover:border-[#087F5B] hover:shadow-xs transition-all cursor-pointer group"
+          title="Click to open conversion & funnel analytics"
+        >
+          <div className="flex items-center justify-between mb-1">
+            <span className="text-[11px] font-medium uppercase tracking-wide text-[#737B75] group-hover:text-[#087F5B] transition-colors">
+              Conversion Rate
+            </span>
+            <ArrowUpRight size={12} className="text-[#9AA19B] group-hover:text-[#087F5B] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
+          </div>
           <div className="flex items-baseline justify-between">
             <span className="text-2xl font-semibold text-[#171C19] tracking-tight font-mono">
-              15.0%
+              {conversionRate}%
             </span>
             <span className="text-[11px] text-[#16865D]">
-              Target
+              Won / Leads
             </span>
           </div>
-          <span className="text-[11px] text-[#9AA19B] block mt-1">Leads → Won</span>
+          <span className="text-[11px] text-[#9AA19B] group-hover:text-[#087F5B] block mt-1 transition-colors">Performance ratio →</span>
         </div>
 
         {/* Total Expenses */}
-        <div className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-[0_1px_2px_rgba(23,28,25,0.02)] hover:border-[#D0D7D0] transition-colors col-span-2 sm:col-span-1">
-          <span className="text-[11px] font-medium uppercase tracking-wide text-[#737B75] block mb-1">
-            Total Expenses
-          </span>
+        <div
+          onClick={() => navigate(`/costs?period=${dateRange}`)}
+          className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-[0_1px_2px_rgba(23,28,25,0.02)] hover:border-[#087F5B] hover:shadow-xs transition-all cursor-pointer group col-span-2 sm:col-span-1"
+          title="Click to open Costs & Usage page"
+        >
+          <div className="flex items-center justify-between mb-1">
+            <span className="text-[11px] font-medium uppercase tracking-wide text-[#737B75] group-hover:text-[#087F5B] transition-colors">
+              Total Expenses
+            </span>
+            <ArrowUpRight size={12} className="text-[#9AA19B] group-hover:text-[#087F5B] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
+          </div>
           <div className="flex items-baseline justify-between">
             <span className="text-2xl font-semibold text-[#171C19] tracking-tight font-mono">
-              {fmt(1162)}
+              {fmt(totalExpenses)}
             </span>
             <span className="text-[11px] text-[#737B75]">
               Budget
             </span>
           </div>
-          <span className="text-[11px] text-[#9AA19B] block mt-1">AI, ads & tools</span>
+          <span className="text-[11px] text-[#9AA19B] group-hover:text-[#087F5B] block mt-1 transition-colors">AI, voice & tools →</span>
         </div>
       </div>
 
       {/* ─── Analytics / Charts Grid ─── */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {/* Chart 1: Revenue Realization Trend */}
+        {/* Chart 1: Revenue Trajectory Trend */}
         <div className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-[0_1px_3px_rgba(23,28,25,0.02)]">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 mb-3 border-b border-[#EDF0ED]">
+          <div
+            onClick={() => navigate(`/analytics?section=revenue&period=${dateRange}`)}
+            className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 mb-3 border-b border-[#EDF0ED] cursor-pointer group"
+            title="Click to view full Revenue Analytics"
+          >
             <div>
-              <h3 className="text-sm font-semibold text-[#171C19]">Revenue Trajectory</h3>
-              <p className="text-xs text-[#737B75] mt-0.5">Contract commitment value vs realized cash</p>
+              <h3 className="text-sm font-semibold text-[#171C19] group-hover:text-[#087F5B] transition-colors flex items-center gap-1.5">
+                Revenue Trajectory
+                <ArrowUpRight size={13} className="text-[#9AA19B] group-hover:text-[#087F5B] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
+              </h3>
+              <p className="text-xs text-[#737B75] mt-0.5">Closed-won contract value achieved across time periods</p>
             </div>
             <div className="flex items-center gap-3 text-[11px] text-[#737B75]">
               <span className="flex items-center gap-1.5">
-                <span className="w-2.5 h-0.5 bg-[#4778A8] rounded-full inline-block" />
-                Contract Value
-              </span>
-              <span className="flex items-center gap-1.5">
                 <span className="w-2.5 h-0.5 bg-[#087F5B] rounded-full inline-block" />
-                Cash Collected
+                Revenue Generated
               </span>
             </div>
           </div>
 
-          <div className="h-64">
+          <div
+            className="h-64 cursor-pointer"
+            onClick={() => navigate(`/deals?status=won&period=${dateRange}`)}
+            title="Click chart to inspect Won Deals"
+          >
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={revenueData} margin={{ top: 10, right: 15, bottom: 5, left: 5 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#EDF0ED" vertical={false} />
@@ -350,20 +523,11 @@ export default function Overview() {
                 <Line
                   type="monotone"
                   dataKey="contractValue"
-                  name="Contract Value"
-                  stroke="#4778A8"
-                  strokeWidth={2}
-                  dot={{ r: 3, fill: '#4778A8' }}
-                  activeDot={{ r: 5 }}
-                />
-                <Line
-                  type="monotone"
-                  dataKey="cashCollected"
-                  name="Cash Collected"
+                  name="Revenue Generated"
                   stroke="#087F5B"
-                  strokeWidth={2}
-                  dot={{ r: 3, fill: '#087F5B' }}
-                  activeDot={{ r: 5 }}
+                  strokeWidth={2.5}
+                  dot={{ r: 3.5, fill: '#087F5B' }}
+                  activeDot={{ r: 6 }}
                 />
               </LineChart>
             </ResponsiveContainer>
@@ -373,17 +537,29 @@ export default function Overview() {
         {/* Chart 2: Leads by Source */}
         <div className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-[0_1px_3px_rgba(23,28,25,0.02)]">
           <div className="flex items-center justify-between pb-4 mb-3 border-b border-[#EDF0ED]">
-            <div>
-              <h3 className="text-sm font-semibold text-[#171C19]">Acquisition by Source</h3>
+            <div
+              onClick={() => navigate(`/analytics?section=acquisition&period=${dateRange}`)}
+              className="cursor-pointer group"
+              title="Click to view full Acquisition Analytics"
+            >
+              <h3 className="text-sm font-semibold text-[#171C19] group-hover:text-[#087F5B] transition-colors flex items-center gap-1.5">
+                Acquisition by Source
+                <ArrowUpRight size={13} className="text-[#9AA19B] group-hover:text-[#087F5B] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
+              </h3>
               <p className="text-xs text-[#737B75] mt-0.5">Channel volume and share of total inquiries</p>
             </div>
-            <span className="text-[11px] text-[#737B75] bg-[#F5F6F4] px-2 py-0.5 rounded border border-[#E8ECE8]">
-              120 Leads
-            </span>
+            <button
+              type="button"
+              onClick={() => navigate(`/leads?period=${dateRange}`)}
+              className="text-[11px] text-[#737B75] bg-[#F5F6F4] hover:bg-[#EAF5EF] hover:text-[#087F5B] hover:border-[#087F5B]/30 px-2.5 py-1 rounded-lg border border-[#E8ECE8] transition-all cursor-pointer font-medium"
+              title="Click to view all leads"
+            >
+              {state.leads.length} Leads →
+            </button>
           </div>
 
           <div className="h-64 flex flex-col sm:flex-row items-center gap-4">
-            <div className="w-full sm:w-1/2 h-full">
+            <div className="w-full sm:w-1/2 h-full cursor-pointer" title="Click slice to filter leads by source">
               <ResponsiveContainer width="100%" height="100%">
                 <PieChart>
                   <Pie
@@ -395,6 +571,11 @@ export default function Overview() {
                     outerRadius={85}
                     innerRadius={52}
                     paddingAngle={2}
+                    onClick={(entry: any) => {
+                      if (entry && entry.source) {
+                        navigate(`/leads?source=${getSourceKey(entry.source)}&period=${dateRange}`);
+                      }
+                    }}
                   >
                     {leadsBySource.map((_, i) => (
                       <Cell key={i} fill={SOURCE_PALETTE[i % SOURCE_PALETTE.length]} />
@@ -405,19 +586,25 @@ export default function Overview() {
               </ResponsiveContainer>
             </div>
 
-            {/* Custom Clean Legend List */}
-            <div className="w-full sm:w-1/2 space-y-1.5 text-xs">
+            {/* Custom Clean Legend List (Clickable rows) */}
+            <div className="w-full sm:w-1/2 space-y-1 text-xs">
               {leadsBySource.map((item, i) => (
-                <div key={item.source} className="flex items-center justify-between py-1 border-b border-[#EDF0ED] last:border-0">
-                  <span className="flex items-center gap-2 text-[#737B75]">
+                <div
+                  key={item.source}
+                  onClick={() => navigate(`/leads?source=${getSourceKey(item.source)}&period=${dateRange}`)}
+                  className="flex items-center justify-between py-1.5 px-2 rounded-lg hover:bg-[#F5F6F4] border-b border-[#EDF0ED] last:border-0 cursor-pointer group transition-colors"
+                  title={`Filter leads by ${item.source}`}
+                >
+                  <span className="flex items-center gap-2 text-[#737B75] group-hover:text-[#171C19] transition-colors">
                     <span
                       className="w-2 h-2 rounded-full shrink-0"
                       style={{ backgroundColor: SOURCE_PALETTE[i % SOURCE_PALETTE.length] }}
                     />
                     <span className="truncate">{item.source}</span>
                   </span>
-                  <span className="font-mono text-[#171C19] font-medium ml-2">
+                  <span className="font-mono text-[#171C19] font-medium ml-2 flex items-center gap-1 group-hover:text-[#087F5B]">
                     {item.count} <span className="text-[#9AA19B] font-normal text-[11px]">({item.percentage}%)</span>
+                    <ArrowUpRight size={11} className="text-[#9AA19B] group-hover:text-[#087F5B] transition-transform" />
                   </span>
                 </div>
               ))}
@@ -428,19 +615,58 @@ export default function Overview() {
         {/* Chart 3: Monthly Costs */}
         <div className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-[0_1px_3px_rgba(23,28,25,0.02)]">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 mb-3 border-b border-[#EDF0ED]">
-            <div>
-              <h3 className="text-sm font-semibold text-[#171C19]">Operating Expenses Trajectory</h3>
+            <div
+              onClick={() => navigate(`/costs?period=${dateRange}`)}
+              className="cursor-pointer group"
+              title="Click to view Costs & Usage page"
+            >
+              <h3 className="text-sm font-semibold text-[#171C19] group-hover:text-[#087F5B] transition-colors flex items-center gap-1.5">
+                Operating Expenses Trajectory
+                <ArrowUpRight size={13} className="text-[#9AA19B] group-hover:text-[#087F5B] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
+              </h3>
               <p className="text-xs text-[#737B75] mt-0.5">Categorized monthly expense breakdown</p>
             </div>
-            <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#737B75]">
-              <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-sm bg-[#087F5B]" /> AI & LLM</span>
-              <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-sm bg-[#4778A8]" /> Voice</span>
-              <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-sm bg-[#B7791F]" /> Ads</span>
-              <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-sm bg-[#9AA19B]" /> Other</span>
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#737B75]">
+              <button
+                type="button"
+                onClick={() => navigate(`/costs?category=ai_voice&period=${dateRange}`)}
+                className="flex items-center gap-1.5 px-2 py-0.5 rounded hover:bg-[#F5F6F4] hover:text-[#171C19] cursor-pointer transition-colors"
+                title="View AI & Voice Costs"
+              >
+                <span className="w-2 h-2 rounded-sm bg-[#087F5B]" /> AI & LLM
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate(`/costs?category=telephony&period=${dateRange}`)}
+                className="flex items-center gap-1.5 px-2 py-0.5 rounded hover:bg-[#F5F6F4] hover:text-[#171C19] cursor-pointer transition-colors"
+                title="View Telephony Costs"
+              >
+                <span className="w-2 h-2 rounded-sm bg-[#4778A8]" /> Voice
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate(`/costs?category=whatsapp&period=${dateRange}`)}
+                className="flex items-center gap-1.5 px-2 py-0.5 rounded hover:bg-[#F5F6F4] hover:text-[#171C19] cursor-pointer transition-colors"
+                title="View Messaging Costs"
+              >
+                <span className="w-2 h-2 rounded-sm bg-[#B7791F]" /> Messaging
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate(`/costs?period=${dateRange}`)}
+                className="flex items-center gap-1.5 px-2 py-0.5 rounded hover:bg-[#F5F6F4] hover:text-[#171C19] cursor-pointer transition-colors"
+                title="View All Expenses"
+              >
+                <span className="w-2 h-2 rounded-sm bg-[#9AA19B]" /> Other
+              </button>
             </div>
           </div>
 
-          <div className="h-64">
+          <div
+            className="h-64 cursor-pointer"
+            onClick={() => navigate(`/costs?period=${dateRange}`)}
+            title="Click to view detailed Costs breakdown"
+          >
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={costsData} margin={{ top: 10, right: 15, bottom: 5, left: 5 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#EDF0ED" vertical={false} />
@@ -469,24 +695,37 @@ export default function Overview() {
         {/* Chart 4: Lead Conversion Funnel */}
         <div className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-[0_1px_3px_rgba(23,28,25,0.02)]">
           <div className="flex items-center justify-between pb-4 mb-3 border-b border-[#EDF0ED]">
-            <div>
-              <h3 className="text-sm font-semibold text-[#171C19]">Conversion Funnel</h3>
-              <p className="text-xs text-[#737B75] mt-0.5">Stage velocity and drop-off rate</p>
+            <div
+              onClick={() => navigate('/pipeline')}
+              className="cursor-pointer group"
+              title="Click to open Sales Pipeline"
+            >
+              <h3 className="text-sm font-semibold text-[#171C19] group-hover:text-[#087F5B] transition-colors flex items-center gap-1.5">
+                Conversion Funnel
+                <ArrowUpRight size={13} className="text-[#9AA19B] group-hover:text-[#087F5B] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
+              </h3>
+              <p className="text-xs text-[#737B75] mt-0.5">Stage volume and progression count</p>
             </div>
-            <span className="text-[11px] font-semibold text-[#16865D] bg-[#EAF5EF] px-2 py-0.5 rounded border border-[#087F5B]/20">
-              15.0% Overall Win
-            </span>
+            <button
+              type="button"
+              onClick={() => navigate('/pipeline')}
+              className="text-[11px] font-semibold text-[#16865D] bg-[#EAF5EF] hover:bg-[#087F5B] hover:text-white px-2.5 py-1 rounded-lg border border-[#087F5B]/20 transition-all cursor-pointer"
+              title="Open Sales Pipeline"
+            >
+              {conversionRate.toFixed(1)}% Overall Win →
+            </button>
           </div>
 
-          <div className="h-64">
+          <div className="h-64 cursor-pointer" title="Click any stage bar to open corresponding view">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={funnelData} layout="vertical" margin={{ top: 5, right: 30, bottom: 5, left: 15 }}>
+              <BarChart data={funnelData} layout="vertical" margin={{ top: 5, right: 35, bottom: 5, left: 15 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#EDF0ED" horizontal={false} />
                 <XAxis
                   type="number"
                   tick={{ fontSize: 11, fill: '#737B75' }}
                   axisLine={{ stroke: '#E8ECE8' }}
                   tickLine={false}
+                  allowDecimals={false}
                 />
                 <YAxis
                   type="category"
@@ -496,8 +735,31 @@ export default function Overview() {
                   tickLine={false}
                   width={110}
                 />
-                <Tooltip content={<CustomChartTooltip />} />
-                <Bar dataKey="count" name="Count" radius={[0, 4, 4, 0]} barSize={22}>
+                <Tooltip content={<FunnelTooltip />} />
+                <Bar
+                  dataKey="count"
+                  name="Count"
+                  radius={[0, 4, 4, 0]}
+                  barSize={22}
+                  className="cursor-pointer"
+                  onClick={(entry: any) => {
+                    if (!entry) return;
+                    const stage = entry.stage;
+                    if (stage === 'Leads') navigate(`/leads?period=${dateRange}`);
+                    else if (stage === 'Contacted' || stage === 'Responded') navigate('/pipeline');
+                    else if (stage === 'Meeting Booked') navigate(`/meetings?period=${dateRange}`);
+                    else if (stage === 'Deal Won') navigate(`/deals?status=won&period=${dateRange}`);
+                  }}
+                >
+                  <LabelList
+                    dataKey="count"
+                    position="right"
+                    fill="#737B75"
+                    fontSize={11}
+                    fontWeight={600}
+                    offset={8}
+                    formatter={(val: any) => `${val}`}
+                  />
                   {funnelData.map((_, i) => {
                     const barColors = ['#087F5B', '#16865D', '#4778A8', '#B7791F', '#075C46'];
                     return <Cell key={i} fill={barColors[i % barColors.length]} />;
@@ -518,9 +780,15 @@ export default function Overview() {
               <h3 className="text-sm font-semibold text-[#171C19]">Recent Inquiries (Last 24 Hours)</h3>
               <p className="text-xs text-[#737B75]">New prospects registered across all channels</p>
             </div>
-            <span className="text-[11px] font-mono text-[#737B75] bg-[#F5F6F4] px-2 py-0.5 rounded border border-[#E8ECE8]">
-              {recentLeads.length} received
-            </span>
+            <button
+              type="button"
+              onClick={() => navigate('/leads?filter=recent24h')}
+              className="text-[11px] font-mono text-[#737B75] bg-[#F5F6F4] hover:bg-[#EAF5EF] hover:text-[#087F5B] hover:border-[#087F5B]/30 px-2.5 py-1 rounded-lg border border-[#E8ECE8] transition-all cursor-pointer flex items-center gap-1 font-medium"
+              title="View all recent inquiries in Leads page"
+            >
+              <span>{recentLeads.length} received</span>
+              <ArrowUpRight size={12} />
+            </button>
           </div>
 
           {recentLeads.length === 0 ? (
@@ -528,18 +796,24 @@ export default function Overview() {
           ) : (
             <div className="divide-y divide-[#EDF0ED]">
               {recentLeads.map(lead => (
-                <div key={lead.id} className="py-2.5 flex items-center justify-between gap-3 hover:bg-[#F5F6F4]/50 px-1 rounded transition-colors">
+                <button
+                  key={lead.id}
+                  type="button"
+                  onClick={() => setSelectedLeadId(lead.id)}
+                  className="w-full py-2.5 px-2 flex items-center justify-between gap-3 hover:bg-[#F5F6F4] rounded-lg transition-colors cursor-pointer group text-left"
+                  title="Click to view lead details"
+                >
                   <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-8 h-8 rounded-lg bg-[#F5F6F4] border border-[#E8ECE8] text-[#171C19] flex items-center justify-center text-xs font-semibold shrink-0">
+                    <div className="w-8 h-8 rounded-lg bg-[#F5F6F4] group-hover:bg-white border border-[#E8ECE8] text-[#171C19] flex items-center justify-center text-xs font-semibold shrink-0 transition-colors">
                       {lead.name.split(' ').map(n => n[0]).join('')}
                     </div>
                     <div className="min-w-0">
-                      <p className="text-xs font-medium text-[#171C19] truncate">{lead.name}</p>
+                      <p className="text-xs font-medium text-[#171C19] group-hover:text-[#087F5B] transition-colors truncate">{lead.name}</p>
                       <p className="text-[11px] text-[#737B75]">{sourceLabels[lead.source] || lead.source}</p>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2.5 shrink-0">
+                  <div className="flex items-center gap-2 shrink-0">
                     {lead.temperature === 'hot' && (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium bg-[#FAEEEE] text-[#C44D4D] border border-[#C44D4D]/20">
                         <Flame size={11} /> Hot
@@ -558,8 +832,9 @@ export default function Overview() {
                     <span className="text-[11px] font-mono text-[#9AA19B] hidden sm:inline">
                       {timeAgo(lead.dateReceived)}
                     </span>
+                    <ChevronRight size={14} className="text-[#9AA19B] group-hover:text-[#171C19] group-hover:translate-x-0.5 transition-all shrink-0 ml-1" />
                   </div>
-                </div>
+                </button>
               ))}
             </div>
           )}
@@ -572,9 +847,15 @@ export default function Overview() {
               <h3 className="text-sm font-semibold text-[#171C19]">Upcoming Appointments</h3>
               <p className="text-xs text-[#737B75]">Next confirmed customer consultations</p>
             </div>
-            <span className="text-[11px] font-mono text-[#737B75] bg-[#F5F6F4] px-2 py-0.5 rounded border border-[#E8ECE8]">
-              {upcomingAppointments.length} scheduled
-            </span>
+            <button
+              type="button"
+              onClick={() => navigate('/meetings')}
+              className="text-[11px] font-mono text-[#737B75] bg-[#F5F6F4] hover:bg-[#EAF5EF] hover:text-[#087F5B] hover:border-[#087F5B]/30 px-2.5 py-1 rounded-lg border border-[#E8ECE8] transition-all cursor-pointer flex items-center gap-1 font-medium"
+              title="View full schedule in Meetings page"
+            >
+              <span>{upcomingAppointments.length} scheduled</span>
+              <ArrowUpRight size={12} />
+            </button>
           </div>
 
           {upcomingAppointments.length === 0 ? (
@@ -582,110 +863,492 @@ export default function Overview() {
           ) : (
             <div className="divide-y divide-[#EDF0ED]">
               {upcomingAppointments.map(apt => (
-                <div key={apt.id} className="py-2.5 flex items-center justify-between gap-3 hover:bg-[#F5F6F4]/50 px-1 rounded transition-colors">
+                <button
+                  key={apt.id}
+                  type="button"
+                  onClick={() => setSelectedAppointmentId(apt.id)}
+                  className="w-full py-2.5 px-2 flex items-center justify-between gap-3 hover:bg-[#F5F6F4] rounded-lg transition-colors cursor-pointer group text-left"
+                  title="Click to view appointment details"
+                >
                   <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-8 h-8 rounded-lg bg-[#EAF5EF] text-[#087F5B] flex items-center justify-center shrink-0">
+                    <div className="w-8 h-8 rounded-lg bg-[#EAF5EF] text-[#087F5B] group-hover:bg-[#087F5B] group-hover:text-white transition-colors flex items-center justify-center shrink-0">
                       <Calendar size={15} />
                     </div>
                     <div className="min-w-0">
-                      <p className="text-xs font-medium text-[#171C19] truncate">{apt.customerName}</p>
+                      <p className="text-xs font-medium text-[#171C19] group-hover:text-[#087F5B] transition-colors truncate">{apt.customerName}</p>
                       <p className="text-[11px] text-[#737B75]">{apt.type}</p>
                     </div>
                   </div>
 
-                  <div className="text-right shrink-0">
-                    <p className="text-xs font-medium text-[#171C19] font-mono">
-                      {new Date(apt.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
-                    </p>
-                    <p className="text-[11px] text-[#737B75] font-mono">{apt.time}</p>
+                  <div className="flex items-center gap-3 shrink-0">
+                    <div className="text-right">
+                      <p className="text-xs font-medium text-[#171C19] font-mono">
+                        {new Date(apt.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
+                      </p>
+                      <p className="text-[11px] text-[#737B75] font-mono">{apt.time}</p>
+                    </div>
+                    <ChevronRight size={14} className="text-[#9AA19B] group-hover:text-[#171C19] group-hover:translate-x-0.5 transition-all shrink-0" />
                   </div>
-                </div>
+                </button>
               ))}
             </div>
           )}
         </div>
       </div>
 
-      {/* ─── AI Operational Telemetry & Cost Efficiency ─── */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {/* AI Operational Summary */}
-        <div className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-[0_1px_3px_rgba(23,28,25,0.02)]">
-          <div className="flex items-center justify-between pb-3 mb-3 border-b border-[#EDF0ED]">
-            <div>
-              <h3 className="text-sm font-semibold text-[#171C19]">AI Autonomous Operations</h3>
-              <p className="text-xs text-[#737B75]">Make.com orchestration & Vapi voice execution</p>
-            </div>
-            <span className="text-[11px] font-medium text-[#075C46] bg-[#EAF5EF] px-2 py-0.5 rounded border border-[#087F5B]/20">
-              Active
-            </span>
+      {/* ─── AI Operational Telemetry ─── */}
+      <div className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-[0_1px_3px_rgba(23,28,25,0.02)]">
+        <div className="flex items-center justify-between pb-3 mb-3 border-b border-[#EDF0ED]">
+          <div>
+            <h3 className="text-sm font-semibold text-[#171C19]">AI Autonomous Operations</h3>
+            <p className="text-xs text-[#737B75]">Make.com orchestration & Vapi voice execution</p>
           </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-            <div className="p-3 rounded-lg bg-[#F5F6F4] border border-[#E8ECE8]">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#737B75] block">Calls Handled</span>
-              <p className="text-xl font-semibold font-mono text-[#171C19] mt-0.5">10</p>
-              <span className="text-[10px] text-[#737B75]">Inbound & Outbound</span>
-            </div>
-
-            <div className="p-3 rounded-lg bg-[#F5F6F4] border border-[#E8ECE8]">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#737B75] block">Messages Sent</span>
-              <p className="text-xl font-semibold font-mono text-[#171C19] mt-0.5">15</p>
-              <span className="text-[10px] text-[#737B75]">WhatsApp & SMS</span>
-            </div>
-
-            <div className="p-3 rounded-lg bg-[#F5F6F4] border border-[#E8ECE8]">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#737B75] block">Follow-ups Done</span>
-              <p className="text-xl font-semibold font-mono text-[#16865D] mt-0.5">8</p>
-              <span className="text-[10px] text-[#737B75]">Automated nurture</span>
-            </div>
-
-            <div className="p-3 rounded-lg bg-[#F5F6F4] border border-[#E8ECE8]">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#737B75] block">Missed Recovered</span>
-              <p className="text-xl font-semibold font-mono text-[#171C19] mt-0.5">3</p>
-              <span className="text-[10px] text-[#737B75]">Converted callers</span>
-            </div>
-
-            <div className="p-3 rounded-lg bg-[#F5F6F4] border border-[#E8ECE8] col-span-2 sm:col-span-1">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#C44D4D] block">Exceptions</span>
-              <p className="text-xl font-semibold font-mono text-[#C44D4D] mt-0.5">3</p>
-              <span className="text-[10px] text-[#737B75]">Non-deliveries</span>
-            </div>
-          </div>
+          <button
+            type="button"
+            onClick={() => navigate('/automation')}
+            className="text-[11px] font-medium text-[#075C46] bg-[#EAF5EF] hover:bg-[#087F5B] hover:text-white px-2.5 py-1 rounded-lg border border-[#087F5B]/20 transition-all cursor-pointer"
+            title="Open Automations & Operations"
+          >
+            Active Workflows →
+          </button>
         </div>
 
-        {/* Cost Efficiency (CAC) */}
-        <div className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-[0_1px_3px_rgba(23,28,25,0.02)]">
-          <div className="flex items-center justify-between pb-3 mb-3 border-b border-[#EDF0ED]">
-            <div>
-              <h3 className="text-sm font-semibold text-[#171C19]">Unit Economics & Efficiency</h3>
-              <p className="text-xs text-[#737B75]">Customer acquisition cost ratios</p>
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+          <div
+            onClick={() => navigate('/calls')}
+            className="p-3 rounded-lg bg-[#F5F6F4] border border-[#E8ECE8] hover:border-[#087F5B] hover:bg-white hover:shadow-xs transition-all cursor-pointer group"
+            title="Click to view Call Logs"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#737B75] group-hover:text-[#087F5B] transition-colors">Calls Handled</span>
+              <ArrowUpRight size={12} className="text-[#9AA19B] group-hover:text-[#087F5B] transition-colors" />
             </div>
-            <span className="text-[11px] font-mono text-[#737B75] bg-[#F5F6F4] px-2 py-0.5 rounded border border-[#E8ECE8]">
-              ROI 7.3x
-            </span>
+            <p className="text-xl font-semibold font-mono text-[#171C19] mt-0.5">10</p>
+            <span className="text-[10px] text-[#737B75]">Inbound & Outbound</span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            <div className="p-3.5 rounded-lg bg-[#F5F6F4] border border-[#E8ECE8]">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#737B75] block">Cost Per Lead</span>
-              <p className="text-xl font-semibold font-mono text-[#171C19] mt-1">$96.83</p>
-              <span className="text-[11px] text-[#16865D] block mt-1">↓ 8% vs benchmark</span>
+          <div
+            onClick={() => navigate('/automation')}
+            className="p-3 rounded-lg bg-[#F5F6F4] border border-[#E8ECE8] hover:border-[#087F5B] hover:bg-white hover:shadow-xs transition-all cursor-pointer group"
+            title="Click to view Automated Messaging"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#737B75] group-hover:text-[#087F5B] transition-colors">Messages Sent</span>
+              <ArrowUpRight size={12} className="text-[#9AA19B] group-hover:text-[#087F5B] transition-colors" />
             </div>
+            <p className="text-xl font-semibold font-mono text-[#171C19] mt-0.5">15</p>
+            <span className="text-[10px] text-[#737B75]">WhatsApp & SMS</span>
+          </div>
 
-            <div className="p-3.5 rounded-lg bg-[#F5F6F4] border border-[#E8ECE8]">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#737B75] block">Cost Per Meeting</span>
-              <p className="text-xl font-semibold font-mono text-[#171C19] mt-1">$166.00</p>
-              <span className="text-[11px] text-[#737B75] block mt-1">7 scheduled</span>
+          <div
+            onClick={() => navigate('/automation')}
+            className="p-3 rounded-lg bg-[#F5F6F4] border border-[#E8ECE8] hover:border-[#16865D] hover:bg-white hover:shadow-xs transition-all cursor-pointer group"
+            title="Click to view Follow-up Workflows"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#737B75] group-hover:text-[#16865D] transition-colors">Follow-ups Done</span>
+              <ArrowUpRight size={12} className="text-[#9AA19B] group-hover:text-[#16865D] transition-colors" />
             </div>
+            <p className="text-xl font-semibold font-mono text-[#16865D] mt-0.5">8</p>
+            <span className="text-[10px] text-[#737B75]">Automated nurture</span>
+          </div>
 
-            <div className="p-3.5 rounded-lg bg-[#F5F6F4] border border-[#E8ECE8]">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#737B75] block">Cost Per Won Deal</span>
-              <p className="text-xl font-semibold font-mono text-[#087F5B] mt-1">{fmt(1162)}</p>
-              <span className="text-[11px] text-[#737B75] block mt-1">On $8,500 contract</span>
+          <div
+            onClick={() => navigate('/calls?tab=missed')}
+            className="p-3 rounded-lg bg-[#F5F6F4] border border-[#E8ECE8] hover:border-[#087F5B] hover:bg-white hover:shadow-xs transition-all cursor-pointer group"
+            title="Click to view Missed Call Recovery"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#737B75] group-hover:text-[#087F5B] transition-colors">Missed Recovered</span>
+              <ArrowUpRight size={12} className="text-[#9AA19B] group-hover:text-[#087F5B] transition-colors" />
             </div>
+            <p className="text-xl font-semibold font-mono text-[#171C19] mt-0.5">3</p>
+            <span className="text-[10px] text-[#737B75]">Converted callers</span>
+          </div>
+
+          <div
+            onClick={() => navigate('/automation')}
+            className="p-3 rounded-lg bg-[#F5F6F4] border border-[#E8ECE8] hover:border-[#C44D4D] hover:bg-white hover:shadow-xs transition-all cursor-pointer group col-span-2 sm:col-span-1 lg:col-span-1"
+            title="Click to inspect Automations and Exceptions"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#C44D4D]">Exceptions</span>
+              <ArrowUpRight size={12} className="text-[#C44D4D]" />
+            </div>
+            <p className="text-xl font-semibold font-mono text-[#C44D4D] mt-0.5">3</p>
+            <span className="text-[10px] text-[#737B75]">Non-deliveries</span>
           </div>
         </div>
       </div>
+
+      {/* ─── Lead Details Modal ─── */}
+      {activeLead && (
+        <Modal
+          open={!!activeLead}
+          onClose={() => setSelectedLeadId(null)}
+          title={activeLead.name}
+          size="lg"
+        >
+          <div className="space-y-4">
+            {/* Lead Header Overview */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 bg-[#F5F6F4] rounded-xl border border-[#E8ECE8]">
+              <div className="flex items-center gap-3">
+                <div className="w-12 h-12 rounded-xl bg-white border border-[#E8ECE8] text-[#171C19] flex items-center justify-center font-bold text-base shadow-xs">
+                  {activeLead.name.split(' ').map(n => n[0]).join('')}
+                </div>
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h4 className="text-base font-semibold text-[#171C19]">{activeLead.name}</h4>
+                    <StatusBadge status={activeLead.status} />
+                  </div>
+                  <p className="text-xs text-[#737B75] mt-0.5">
+                    Source: <span className="font-medium text-[#171C19]">{sourceLabels[activeLead.source] || activeLead.source}</span> • Registered {timeAgo(activeLead.dateReceived)}
+                  </p>
+                </div>
+              </div>
+
+              {/* Lead Temperature Selector */}
+              <div className="flex items-center gap-1.5 self-start sm:self-auto bg-white p-1 rounded-lg border border-[#E8ECE8]">
+                <span className="text-[11px] font-medium text-[#737B75] px-1.5">Temp:</span>
+                {(['hot', 'warm', 'cold'] as LeadTemperature[]).map(t => (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => handleUpdateLeadTemperature(activeLead, t)}
+                    className={`px-2 py-1 rounded text-xs font-medium cursor-pointer transition-colors flex items-center gap-1 ${
+                      activeLead.temperature === t
+                        ? t === 'hot'
+                          ? 'bg-[#FAEEEE] text-[#C44D4D] border border-[#C44D4D]/30 font-semibold'
+                          : t === 'warm'
+                          ? 'bg-[#FBF4E8] text-[#B7791F] border border-[#B7791F]/30 font-semibold'
+                          : 'bg-[#EEF3F8] text-[#4778A8] border border-[#4778A8]/30 font-semibold'
+                        : 'text-[#737B75] hover:bg-[#F5F6F4]'
+                    }`}
+                  >
+                    {t === 'hot' && <Flame size={12} />}
+                    {t === 'warm' && <Sun size={12} />}
+                    {t === 'cold' && <Snowflake size={12} />}
+                    <span className="capitalize">{t}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Contact Channels Grid */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <a
+                href={`tel:${activeLead.phone}`}
+                className="flex items-center gap-3 p-3 rounded-lg border border-[#E8ECE8] bg-white hover:border-[#087F5B] hover:bg-[#EAF5EF]/20 transition-colors group cursor-pointer"
+              >
+                <div className="w-8 h-8 rounded-lg bg-[#EAF5EF] text-[#087F5B] flex items-center justify-center shrink-0">
+                  <Phone size={14} />
+                </div>
+                <div className="min-w-0">
+                  <span className="text-[10px] text-[#737B75] uppercase font-semibold tracking-wider block">Phone Number</span>
+                  <span className="text-xs font-mono font-medium text-[#171C19] group-hover:text-[#087F5B] transition-colors truncate block">
+                    {activeLead.phone}
+                  </span>
+                </div>
+              </a>
+
+              <a
+                href={`mailto:${activeLead.email}`}
+                className="flex items-center gap-3 p-3 rounded-lg border border-[#E8ECE8] bg-white hover:border-[#087F5B] hover:bg-[#EAF5EF]/20 transition-colors group cursor-pointer"
+              >
+                <div className="w-8 h-8 rounded-lg bg-[#EEF3F8] text-[#4778A8] flex items-center justify-center shrink-0">
+                  <Mail size={14} />
+                </div>
+                <div className="min-w-0">
+                  <span className="text-[10px] text-[#737B75] uppercase font-semibold tracking-wider block">Email Address</span>
+                  <span className="text-xs font-mono font-medium text-[#171C19] group-hover:text-[#4778A8] transition-colors truncate block">
+                    {activeLead.email}
+                  </span>
+                </div>
+              </a>
+
+              <div className="flex items-center gap-3 p-3 rounded-lg border border-[#E8ECE8] bg-white">
+                <div className="w-8 h-8 rounded-lg bg-[#FBF4E8] text-[#B7791F] flex items-center justify-center shrink-0">
+                  <Tag size={14} />
+                </div>
+                <div className="min-w-0">
+                  <span className="text-[10px] text-[#737B75] uppercase font-semibold tracking-wider block">Pipeline Stage</span>
+                  <span className="text-xs font-medium text-[#171C19] capitalize truncate block">
+                    {activeLead.pipelineStage.replace(/_/g, ' ')}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* AI Intelligence & Intent Analysis */}
+            <div className="p-4 rounded-xl border border-[#087F5B]/20 bg-[#EAF5EF]/40 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2 text-[#075C46]">
+                  <Sparkles size={15} className="text-[#087F5B]" />
+                  <h5 className="text-xs font-semibold uppercase tracking-wider">AI Lead Intelligence & Intent</h5>
+                </div>
+                {activeLead.urgency && (
+                  <span className={`text-[10px] font-semibold px-2 py-0.5 rounded border uppercase ${
+                    activeLead.urgency === 'high'
+                      ? 'bg-[#FAEEEE] text-[#C44D4D] border-[#C44D4D]/20'
+                      : 'bg-[#FBF4E8] text-[#B7791F] border-[#B7791F]/20'
+                  }`}>
+                    Urgency: {activeLead.urgency}
+                  </span>
+                )}
+              </div>
+
+              <p className="text-xs text-[#171C19] leading-relaxed">
+                {activeLead.aiSummary || 'Automated inquiry capture completed. Conversation and intent analysis in progress.'}
+              </p>
+
+              {activeLead.customerIntent && (
+                <div className="pt-2 border-t border-[#087F5B]/10 flex items-start gap-2 text-xs">
+                  <span className="text-[#737B75] shrink-0 font-medium">Customer Intent:</span>
+                  <span className="text-[#171C19] font-medium">{activeLead.customerIntent}</span>
+                </div>
+              )}
+
+              {activeLead.aiQualification && (
+                <div className="flex items-start gap-2 text-xs">
+                  <span className="text-[#737B75] shrink-0 font-medium">AI Qualification:</span>
+                  <span className="text-[#075C46] font-medium">{activeLead.aiQualification}</span>
+                </div>
+              )}
+            </div>
+
+            {/* Next Action & Activity Timeline */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="p-3 rounded-xl border border-[#E8ECE8] bg-white">
+                <div className="flex items-center gap-1.5 mb-1.5 text-[#171C19]">
+                  <Clock size={13} className="text-[#087F5B]" />
+                  <h5 className="text-xs font-semibold">Recommended Next Action</h5>
+                </div>
+                <p className="text-xs text-[#171C19] bg-[#F5F6F4] p-2 rounded-lg border border-[#E8ECE8]">
+                  {activeLead.nextAction || 'Contact lead via WhatsApp or call to schedule consultation.'}
+                </p>
+              </div>
+
+              <div className="p-3 rounded-xl border border-[#E8ECE8] bg-white">
+                <div className="flex items-center gap-1.5 mb-1.5 text-[#171C19]">
+                  <CheckCircle2 size={13} className="text-[#087F5B]" />
+                  <h5 className="text-xs font-semibold">Acquisition Attribution</h5>
+                </div>
+                <div className="text-xs space-y-1 text-[#737B75]">
+                  <div className="flex justify-between">
+                    <span>First Touch:</span>
+                    <span className="font-medium text-[#171C19]">{sourceLabels[activeLead.firstTouchSource] || activeLead.firstTouchSource}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Last Interaction:</span>
+                    <span className="font-medium text-[#171C19]">{timeAgo(activeLead.lastActivity)}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Notes Section */}
+            {activeLead.notes && activeLead.notes.length > 0 && (
+              <div className="p-3.5 rounded-xl border border-[#E8ECE8] bg-white">
+                <h5 className="text-xs font-semibold text-[#171C19] mb-2">Logged Notes & Activity History</h5>
+                <div className="space-y-1.5">
+                  {activeLead.notes.map((note, idx) => (
+                    <div key={idx} className="text-xs text-[#737B75] flex items-start gap-2 bg-[#F5F6F4] p-2 rounded border border-[#E8ECE8]">
+                      <span className="w-1.5 h-1.5 rounded-full bg-[#087F5B] mt-1.5 shrink-0" />
+                      <span className="text-[#171C19]">{note}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Modal Footer Actions */}
+            <div className="pt-3 border-t border-[#EDF0ED] flex items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedLeadId(null);
+                  navigate('/leads');
+                }}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#087F5B] hover:text-[#075C46] transition-colors cursor-pointer"
+              >
+                <span>Open Full Profile in Leads</span>
+                <ArrowUpRight size={14} />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSelectedLeadId(null)}
+                className="px-4 py-2 rounded-lg text-xs font-medium text-[#171C19] bg-[#F5F6F4] hover:bg-[#E8ECE8] transition-colors cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* ─── Appointment Details Modal ─── */}
+      {activeAppointment && (
+        <Modal
+          open={!!activeAppointment}
+          onClose={() => setSelectedAppointmentId(null)}
+          title={`Appointment: ${activeAppointment.customerName}`}
+          size="md"
+        >
+          <div className="space-y-4">
+            {/* Appointment Summary Box */}
+            <div className="p-4 bg-[#F5F6F4] rounded-xl border border-[#E8ECE8]">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-[#737B75] block">
+                    Consultation Service
+                  </span>
+                  <h4 className="text-base font-semibold text-[#171C19] mt-0.5">{activeAppointment.type}</h4>
+                  <p className="text-xs text-[#737B75] mt-1">
+                    Assigned Specialist: <span className="font-medium text-[#171C19]">{activeAppointment.assignedTo || 'Practice Staff'}</span>
+                  </p>
+                </div>
+                <StatusBadge status={activeAppointment.status} />
+              </div>
+            </div>
+
+            {/* Schedule & Venue Details */}
+            <div className="grid grid-cols-2 gap-3">
+              <div className="p-3 bg-white rounded-lg border border-[#E8ECE8]">
+                <div className="flex items-center gap-1.5 text-[#087F5B] mb-1">
+                  <Calendar size={13} />
+                  <span className="text-[10px] font-semibold uppercase tracking-wider">Date & Time</span>
+                </div>
+                <p className="text-xs font-medium text-[#171C19] font-mono">
+                  {new Date(activeAppointment.date).toLocaleDateString('en-US', {
+                    weekday: 'short',
+                    month: 'short',
+                    day: 'numeric',
+                  })}
+                </p>
+                <p className="text-[11px] text-[#737B75] font-mono mt-0.5">
+                  {activeAppointment.time} ({activeAppointment.duration} mins)
+                </p>
+              </div>
+
+              <div className="p-3 bg-white rounded-lg border border-[#E8ECE8]">
+                <div className="flex items-center gap-1.5 text-[#4778A8] mb-1">
+                  <MapPin size={13} />
+                  <span className="text-[10px] font-semibold uppercase tracking-wider">Location</span>
+                </div>
+                <p className="text-xs font-medium text-[#171C19] truncate">
+                  {activeAppointment.location || 'Main Office Clinic'}
+                </p>
+                <p className="text-[11px] text-[#737B75] mt-0.5">In-person consultation</p>
+              </div>
+            </div>
+
+            {/* Notes / Clinical Instructions */}
+            <div className="p-3.5 bg-white rounded-lg border border-[#E8ECE8]">
+              <h5 className="text-xs font-semibold text-[#171C19] mb-1.5">Preparation Notes & Instructions</h5>
+              <p className="text-xs text-[#737B75] leading-relaxed">
+                {activeAppointment.notes || 'No specific clinical preparation notes recorded.'}
+              </p>
+              {activeAppointment.outcome && (
+                <div className="mt-2.5 pt-2.5 border-t border-[#EDF0ED]">
+                  <span className="text-[10px] font-semibold uppercase text-[#16865D] block mb-0.5">Recorded Outcome</span>
+                  <p className="text-xs text-[#171C19]">{activeAppointment.outcome}</p>
+                </div>
+              )}
+            </div>
+
+            {/* Automated Reminders Status */}
+            {activeAppointment.reminders && activeAppointment.reminders.length > 0 && (
+              <div className="p-3 bg-white rounded-lg border border-[#E8ECE8]">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-[#737B75] block mb-2">
+                  Automated Reminders Dispatched
+                </span>
+                <div className="space-y-1.5">
+                  {activeAppointment.reminders.map((rem, i) => (
+                    <div key={i} className="flex items-center justify-between text-xs bg-[#F5F6F4] p-2 rounded">
+                      <span className="flex items-center gap-1.5 text-[#171C19]">
+                        <CheckCircle2 size={13} className="text-[#087F5B]" />
+                        <span className="capitalize">{rem.method}</span> Confirmation
+                      </span>
+                      <span className="font-mono text-[11px] text-[#737B75]">{rem.date}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Status Quick Actions */}
+            <div className="p-3 bg-[#F5F6F4] rounded-lg border border-[#E8ECE8]">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#737B75] block mb-2">
+                Update Appointment Status
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                {activeAppointment.status !== 'completed' && (
+                  <button
+                    type="button"
+                    onClick={() => handleUpdateAppointmentStatus(activeAppointment, 'completed')}
+                    className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[#087F5B] text-white hover:bg-[#075C46] transition-colors cursor-pointer flex items-center gap-1"
+                  >
+                    <Check size={13} />
+                    <span>Mark Completed</span>
+                  </button>
+                )}
+                {activeAppointment.status !== 'no_show' && (
+                  <button
+                    type="button"
+                    onClick={() => handleUpdateAppointmentStatus(activeAppointment, 'no_show')}
+                    className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white text-[#B7791F] border border-[#B7791F]/30 hover:bg-[#FBF4E8] transition-colors cursor-pointer"
+                  >
+                    Mark No-Show
+                  </button>
+                )}
+                {activeAppointment.status !== 'cancelled' && (
+                  <button
+                    type="button"
+                    onClick={() => handleUpdateAppointmentStatus(activeAppointment, 'cancelled')}
+                    className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white text-[#C44D4D] border border-[#C44D4D]/30 hover:bg-[#FAEEEE] transition-colors cursor-pointer flex items-center gap-1"
+                  >
+                    <XCircle size={13} />
+                    <span>Cancel</span>
+                  </button>
+                )}
+                {activeAppointment.status !== 'upcoming' && (
+                  <button
+                    type="button"
+                    onClick={() => handleUpdateAppointmentStatus(activeAppointment, 'upcoming')}
+                    className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white text-[#171C19] border border-[#E8ECE8] hover:bg-white transition-colors cursor-pointer"
+                  >
+                    Reopen (Upcoming)
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Footer */}
+            <div className="pt-3 border-t border-[#EDF0ED] flex items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedAppointmentId(null);
+                  navigate('/meetings');
+                }}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#087F5B] hover:text-[#075C46] transition-colors cursor-pointer"
+              >
+                <span>Open Full Meetings Calendar</span>
+                <ArrowUpRight size={14} />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSelectedAppointmentId(null)}
+                className="px-4 py-2 rounded-lg text-xs font-medium text-[#171C19] bg-[#F5F6F4] hover:bg-[#E8ECE8] transition-colors cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

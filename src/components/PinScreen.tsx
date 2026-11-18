@@ -1,8 +1,9 @@
 import { useState, useRef, useEffect } from 'react';
 import { useCRM } from '../context/CRMContext';
+import BusinessLogo from './BusinessLogo';
 
 export default function PinScreen() {
-  const { state, dispatch } = useCRM();
+  const { state, loginWithBackend } = useCRM();
   const [pin, setPin] = useState(['', '', '', '', '', '']);
   const [error, setError] = useState(false);
   const [shaking, setShaking] = useState(false);
@@ -26,9 +27,9 @@ export default function PinScreen() {
     // Auto-submit when all 6 digits entered
     if (newPin.every(d => d !== '')) {
       const fullPin = newPin.join('');
-      setTimeout(() => {
-        dispatch({ type: 'LOGIN', pin: fullPin });
-        if (fullPin !== state.settings.pin) {
+      setTimeout(async () => {
+        const ok = await loginWithBackend(fullPin);
+        if (!ok) {
           setError(true);
           setShaking(true);
           setTimeout(() => {
@@ -47,14 +48,14 @@ export default function PinScreen() {
     }
   };
 
-  const handlePaste = (e: React.ClipboardEvent) => {
+  const handlePaste = async (e: React.ClipboardEvent) => {
     e.preventDefault();
     const pasted = e.clipboardData.getData('text').replace(/\D/g, '').slice(0, 6);
     if (pasted.length === 6) {
       const newPin = pasted.split('');
       setPin(newPin);
-      dispatch({ type: 'LOGIN', pin: pasted });
-      if (pasted !== state.settings.pin) {
+      const ok = await loginWithBackend(pasted);
+      if (!ok) {
         setError(true);
         setShaking(true);
         setTimeout(() => {
@@ -70,12 +71,16 @@ export default function PinScreen() {
     <div className="min-h-screen bg-gradient-to-b from-surface-50 to-white flex items-center justify-center p-4">
       <div className="w-full max-w-sm text-center">
         {/* Logo area */}
-        <div className="mb-8">
-          <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-primary-600 flex items-center justify-center shadow-lg">
-            <span className="text-2xl font-bold text-white">O</span>
+        <div className="mb-8 flex flex-col items-center">
+          <div className="mb-3">
+            <BusinessLogo
+              logoUrl={state.settings.logoUrl}
+              businessName={state.settings.businessName}
+              size="xl"
+            />
           </div>
-          <h1 className="text-2xl font-semibold text-surface-900 tracking-tight">Olioceta CRM</h1>
-          <p className="text-sm text-surface-500 mt-1">{state.settings.businessName}</p>
+          <h1 className="text-2xl font-bold text-[#171C19] tracking-tight">{state.settings.businessName}</h1>
+          <p className="text-xs text-[#737B75] mt-1 font-medium">Business Operations & Lead Portal</p>
         </div>
 
         {/* PIN entry */}

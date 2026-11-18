@@ -73,54 +73,11 @@ export function filterCostsByPeriod(costs: CostEntry[], period: TimePeriod): Cos
   return costs.filter(c => isDateInRange(c.date, range));
 }
 
-// Generate monthly aggregated revenue data based on period
-export function getFilteredRevenueData(period: TimePeriod) {
-  const allMonths = [
-    { month: 'Jun', contractValue: 4200, cashCollected: 3800 },
-    { month: 'Jul', contractValue: 5100, cashCollected: 4600 },
-    { month: 'Aug', contractValue: 3800, cashCollected: 3500 },
-    { month: 'Sep', contractValue: 6200, cashCollected: 5400 },
-    { month: 'Oct', contractValue: 7800, cashCollected: 6900 },
-    { month: 'Nov', contractValue: 8500, cashCollected: 1200 },
-  ];
+import { getRevenueChartData } from './crmCalculations';
 
-  if (period === 'current_month') {
-    // Show current month day-by-day progression or current vs prior
-    return [
-      { month: 'Week 1', contractValue: 2400, cashCollected: 400 },
-      { month: 'Week 2', contractValue: 3800, cashCollected: 500 },
-      { month: 'Week 3', contractValue: 6100, cashCollected: 850 },
-      { month: 'Week 4 (Proj)', contractValue: 8500, cashCollected: 1200 },
-    ];
-  }
-
-  if (period === 'year_to_date') {
-    // Jan to Nov 2026
-    return [
-      { month: 'Jan', contractValue: 2800, cashCollected: 2600 },
-      { month: 'Mar', contractValue: 3900, cashCollected: 3400 },
-      { month: 'May', contractValue: 4500, cashCollected: 4100 },
-      { month: 'Jul', contractValue: 5100, cashCollected: 4600 },
-      { month: 'Sep', contractValue: 6200, cashCollected: 5400 },
-      { month: 'Nov', contractValue: 8500, cashCollected: 1200 },
-    ];
-  }
-
-  // yearly: all 12 months with projections for Dec
-  return [
-    { month: 'Jan', contractValue: 2800, cashCollected: 2600 },
-    { month: 'Feb', contractValue: 3200, cashCollected: 2900 },
-    { month: 'Mar', contractValue: 3900, cashCollected: 3400 },
-    { month: 'Apr', contractValue: 3600, cashCollected: 3200 },
-    { month: 'May', contractValue: 4500, cashCollected: 4100 },
-    { month: 'Jun', contractValue: 4200, cashCollected: 3800 },
-    { month: 'Jul', contractValue: 5100, cashCollected: 4600 },
-    { month: 'Aug', contractValue: 3800, cashCollected: 3500 },
-    { month: 'Sep', contractValue: 6200, cashCollected: 5400 },
-    { month: 'Oct', contractValue: 7800, cashCollected: 6900 },
-    { month: 'Nov', contractValue: 8500, cashCollected: 1200 },
-    { month: 'Dec (Proj)', contractValue: 9200, cashCollected: 7800 },
-  ];
+// Generate aggregated revenue data based on period and canonical deals
+export function getFilteredRevenueData(period: TimePeriod, deals: Deal[] = []) {
+  return getRevenueChartData(deals, period);
 }
 
 // Generate costs data based on period

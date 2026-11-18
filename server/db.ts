@@ -1,0 +1,1088 @@
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import crypto from 'crypto';
+import bcrypt from 'bcryptjs';
+import { config } from './config';
+import * as demo from '../src/data/demo-data';
+import type {
+  Lead, Appointment, Deal, Call, Conversation, Message,
+  Campaign, Automation, CostEntry, BusinessSettings, ActivityEvent,
+  OutboxEvent, OutboxStatus,
+} from '../src/types';
+
+export interface ApiKeyRecord {
+  id: string;
+  name: string;
+  keyPrefix: string;
+  keyHash: string;
+  scopes: string[];
+  isActive: boolean;
+  lastUsedAt?: string;
+  createdAt: string;
+  expiresAt?: string;
+}
+
+export interface ApiKeyLogRecord {
+  id: string;
+  apiKeyId?: string;
+  endpoint: string;
+  method: string;
+  statusCode: number;
+  action?: string;
+  ipAddress?: string;
+  payloadSummary?: string;
+  createdAt: string;
+}
+
+export function hashKey(rawKey: string): string {
+  return crypto.createHash('sha256').update(rawKey).digest('hex');
+}
+
+// Check if live Supabase is configured
+const hasSupabase = Boolean(config.supabaseUrl && (config.supabaseServiceKey || config.supabaseAnonKey));
+
+export let supabase: SupabaseClient | null = null;
+if (hasSupabase) {
+  const keyToUse = config.supabaseServiceKey || config.supabaseAnonKey;
+  supabase = createClient(config.supabaseUrl, keyToUse, {
+    auth: { persistSession: false },
+  });
+  console.log(`[Supabase] Initialized client for ${config.supabaseUrl}`);
+} else {
+  if (config.nodeEnv === 'production') {
+    throw new Error('[Database Safety] Production mode requires SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY to be set in environment variables.');
+  }
+  console.log('[Database] Supabase credentials not set in .env. Running in local development mode with in-memory persistence.');
+}
+
+// ─── Local In-Memory Store (Dev & Testing Fallback) ───
+const localStore = {
+  settings: {
+    ...demo.settings,
+    pinHash: bcrypt.hashSync(demo.settings.pin || '123456', 10),
+  },
+  apiKeys: [
+    {
+      id: 'key_vapi_voice_agent',
+      name: 'Vapi Voice Agent (Inbound/Outbound)',
+      keyPrefix: 'oli_live_vapi_',
+      keyHash: hashKey('oli_live_vapi_agent_4f9a2b8e1c7d3a5e'),
+      scopes: ['calls:ingest', 'appointments:write', 'leads:write', 'leads:read'],
+      isActive: true,
+      createdAt: new Date().toISOString(),
+    },
+    {
+      id: 'key_meta_ads_webhook',
+      name: 'Meta / Facebook Ads Webhook',
+      keyPrefix: 'oli_live_meta_',
+      keyHash: hashKey('oli_live_meta_ads_8b3c1d9e2f4a7e6b'),
+      scopes: ['leads:write'],
+      isActive: true,
+      createdAt: new Date().toISOString(),
+    },
+    {
+      id: 'key_make_com_scenarios',
+      name: 'Make.com & Zapier Automation Scenarios',
+      keyPrefix: 'oli_live_make_',
+      keyHash: hashKey('oli_live_make_com_7d2e4a8b1c9f3e5a'),
+      scopes: ['automations:report', 'leads:read', 'leads:write', 'messages:ingest', 'costs:ingest'],
+      isActive: true,
+      createdAt: new Date().toISOString(),
+    },
+    {
+      id: 'key_master_admin',
+      name: 'Master Automation Key (Full Access)',
+      keyPrefix: 'oli_live_admi',
+      keyHash: hashKey('oli_live_admin_master_9e1f3a5b7c8d2e4a'),
+      scopes: ['all'],
+      isActive: true,
+      createdAt: new Date().toISOString(),
+    },
+  ] as ApiKeyRecord[],
+  apiKeyLogs: [] as ApiKeyLogRecord[],
+  leads: demo.leads.map(l => ({ ...l, isDeleted: false })),
+  appointments: demo.appointments.map(a => ({ ...a, isDeleted: false, address: a.location })),
+  deals: demo.deals.map(d => ({ ...d, isDeleted: false })),
+  calls: [...demo.calls],
+  conversations: [...demo.conversations],
+  messages: demo.conversations.flatMap(c => c.messages || []),
+  campaigns: [...demo.campaigns],
+  automations: [...demo.automations],
+  costs: [...demo.costs],
+  activities: [...demo.activities],
+  outboxEvents: [] as OutboxEvent[],
+};
+
+// ─── Database Abstraction Layer ───
+export const db = {
+  isLiveSupabase: () => Boolean(supabase),
+
+  // Settings
+  async getSettings(): Promise<BusinessSettings & { pinHash?: string }> {
+    if (supabase) {
+      const { data, error } = await supabase.from('business_settings').select('*').eq('id', 'default').maybeSingle();
+      if (error && config.nodeEnv === 'production') throw error;
+      if (!error && data) {
+        return {
+          businessName: data.business_name,
+          logoUrl: data.logo_url || undefined,
+          industry: data.industry,
+          phone: data.phone,
+          address: data.address,
+          timezone: data.timezone,
+          currency: data.currency,
+          pin: '', // Never return raw PIN
+          pinHash: data.pin_hash,
+          businessHours: data.business_hours,
+          appointmentDuration: data.appointment_duration,
+          bufferTime: data.buffer_time,
+          notifications: data.notifications,
+        };
+      }
+    }
+    return localStore.settings;
+  },
+
+  async updateSettings(patch: Partial<BusinessSettings> & { pinHash?: string }) {
+    if (supabase) {
+      const updateData: Record<string, any> = { updated_at: new Date().toISOString() };
+      if (patch.businessName !== undefined) updateData.business_name = patch.businessName;
+      if (patch.logoUrl !== undefined) updateData.logo_url = patch.logoUrl;
+      if (patch.industry !== undefined) updateData.industry = patch.industry;
+      if (patch.phone !== undefined) updateData.phone = patch.phone;
+      if (patch.address !== undefined) updateData.address = patch.address;
+      if (patch.timezone !== undefined) updateData.timezone = patch.timezone;
+      if (patch.currency !== undefined) updateData.currency = patch.currency;
+      if (patch.pinHash !== undefined) updateData.pin_hash = patch.pinHash;
+      if (patch.businessHours !== undefined) updateData.business_hours = patch.businessHours;
+      if (patch.appointmentDuration !== undefined) updateData.appointment_duration = patch.appointmentDuration;
+      if (patch.bufferTime !== undefined) updateData.buffer_time = patch.bufferTime;
+      if (patch.notifications !== undefined) updateData.notifications = patch.notifications;
+
+      const { error } = await supabase.from('business_settings').update(updateData).eq('id', 'default');
+      if (error && config.nodeEnv === 'production') throw error;
+    }
+    localStore.settings = { ...localStore.settings, ...patch };
+    return localStore.settings;
+  },
+
+  // API Keys
+  async getApiKeys(): Promise<ApiKeyRecord[]> {
+    if (supabase) {
+      const { data, error } = await supabase.from('api_keys').select('*').order('created_at', { ascending: false });
+      if (error && config.nodeEnv === 'production') throw error;
+      if (!error && data) {
+        return data.map(r => ({
+          id: r.id,
+          name: r.name,
+          keyPrefix: r.key_prefix,
+          keyHash: r.key_hash,
+          scopes: r.scopes,
+          isActive: r.is_active,
+          lastUsedAt: r.last_used_at,
+          createdAt: r.created_at,
+          expiresAt: r.expires_at,
+        }));
+      }
+    }
+    return localStore.apiKeys;
+  },
+
+  async findApiKeyByHash(keyHash: string): Promise<ApiKeyRecord | null> {
+    if (supabase) {
+      const { data, error } = await supabase.from('api_keys').select('*').eq('key_hash', keyHash).maybeSingle();
+      if (!error && data) {
+        return {
+          id: data.id,
+          name: data.name,
+          keyPrefix: data.key_prefix,
+          keyHash: data.key_hash,
+          scopes: data.scopes,
+          isActive: data.is_active,
+          lastUsedAt: data.last_used_at,
+          createdAt: data.created_at,
+          expiresAt: data.expires_at,
+        };
+      }
+    }
+    return localStore.apiKeys.find(k => k.keyHash === keyHash) || null;
+  },
+
+  async createApiKey(record: ApiKeyRecord): Promise<ApiKeyRecord> {
+    if (supabase) {
+      const { error } = await supabase.from('api_keys').insert({
+        id: record.id,
+        name: record.name,
+        key_prefix: record.keyPrefix,
+        key_hash: record.keyHash,
+        scopes: record.scopes,
+        is_active: record.isActive,
+        created_at: record.createdAt,
+      });
+      if (error && config.nodeEnv === 'production') throw error;
+    }
+    localStore.apiKeys.unshift(record);
+    return record;
+  },
+
+  async updateApiKeyUsage(id: string) {
+    const now = new Date().toISOString();
+    if (supabase) {
+      await supabase.from('api_keys').update({ last_used_at: now }).eq('id', id);
+    }
+    const found = localStore.apiKeys.find(k => k.id === id);
+    if (found) found.lastUsedAt = now;
+  },
+
+  async toggleApiKey(id: string, isActive: boolean) {
+    if (supabase) {
+      const { error } = await supabase.from('api_keys').update({ is_active: isActive }).eq('id', id);
+      if (error && config.nodeEnv === 'production') throw error;
+    }
+    const found = localStore.apiKeys.find(k => k.id === id);
+    if (found) found.isActive = isActive;
+  },
+
+  async deleteApiKey(id: string) {
+    if (supabase) {
+      const { error } = await supabase.from('api_keys').delete().eq('id', id);
+      if (error && config.nodeEnv === 'production') throw error;
+    }
+    localStore.apiKeys = localStore.apiKeys.filter(k => k.id !== id);
+  },
+
+  async logApiKeyActivity(log: ApiKeyLogRecord) {
+    if (supabase) {
+      await supabase.from('api_key_logs').insert({
+        id: log.id,
+        api_key_id: log.apiKeyId,
+        endpoint: log.endpoint,
+        method: log.method,
+        status_code: log.statusCode,
+        action: log.action,
+        ip_address: log.ipAddress,
+        payload_summary: log.payloadSummary,
+        created_at: log.createdAt,
+      });
+    }
+    localStore.apiKeyLogs.unshift(log);
+    if (localStore.apiKeyLogs.length > 200) localStore.apiKeyLogs.pop();
+  },
+
+  async getApiKeyLogs(): Promise<ApiKeyLogRecord[]> {
+    if (supabase) {
+      const { data, error } = await supabase.from('api_key_logs').select('*').order('created_at', { ascending: false }).limit(50);
+      if (!error && data) {
+        return data.map(r => ({
+          id: r.id,
+          apiKeyId: r.api_key_id,
+          endpoint: r.endpoint,
+          method: r.method,
+          statusCode: r.status_code,
+          action: r.action,
+          ipAddress: r.ip_address,
+          payloadSummary: r.payload_summary,
+          createdAt: r.created_at,
+        }));
+      }
+    }
+    return localStore.apiKeyLogs;
+  },
+
+  // ─── Transactional Outbox Operations ───
+  async claimOutboxEvents(batchSize: number, workerId: string, leaseSeconds: number): Promise<OutboxEvent[]> {
+    if (supabase) {
+      const { data, error } = await supabase.rpc('rpc_claim_outbox_events', {
+        p_batch_size: batchSize,
+        p_worker_id: workerId,
+        p_lease_seconds: leaseSeconds,
+      });
+      if (!error && data) {
+        return data.map((r: any) => ({
+          id: r.id,
+          eventName: r.event_name,
+          eventOrigin: r.event_origin,
+          recordType: r.record_type,
+          recordId: r.record_id,
+          payload: r.payload,
+          status: r.status,
+          attempts: r.attempts,
+          maxAttempts: r.max_attempts,
+          nextRetryAt: r.next_retry_at,
+          leaseExpiresAt: r.lease_expires_at,
+          lockedBy: r.locked_by,
+          lastError: r.last_error,
+          errorType: r.error_type,
+          deliveredAt: r.delivered_at,
+          createdAt: r.created_at,
+          updatedAt: r.updated_at,
+        }));
+      }
+    }
+
+    // Local in-memory claim with atomic lease
+    const now = new Date();
+    const claimed: OutboxEvent[] = [];
+    for (const e of localStore.outboxEvents) {
+      if (claimed.length >= batchSize) break;
+      const isPending = e.status === 'pending';
+      const isRetryReady = e.status === 'retry_pending' && (!e.nextRetryAt || new Date(e.nextRetryAt) <= now);
+      const isExpiredLease = e.status === 'processing' && e.leaseExpiresAt && new Date(e.leaseExpiresAt) <= now;
+
+      if (isPending || isRetryReady || isExpiredLease) {
+        e.status = 'processing';
+        e.lockedBy = workerId;
+        e.attempts++;
+        e.leaseExpiresAt = new Date(now.getTime() + leaseSeconds * 1000).toISOString();
+        e.updatedAt = now.toISOString();
+        claimed.push({ ...e });
+      }
+    }
+    return claimed;
+  },
+
+  async markOutboxDelivered(id: string) {
+    const now = new Date().toISOString();
+    if (supabase) {
+      await supabase.from('webhook_outbox').update({
+        status: 'delivered',
+        delivered_at: now,
+        locked_by: null,
+        lease_expires_at: null,
+        updated_at: now,
+      }).eq('id', id);
+    }
+    const found = localStore.outboxEvents.find(e => e.id === id);
+    if (found) {
+      found.status = 'delivered';
+      found.deliveredAt = now;
+      found.lockedBy = null;
+      found.leaseExpiresAt = null;
+      found.updatedAt = now;
+    }
+  },
+
+  async markOutboxRetry(id: string, nextRetryAt: string, error: string, errorType: string) {
+    const now = new Date().toISOString();
+    if (supabase) {
+      await supabase.from('webhook_outbox').update({
+        status: 'retry_pending',
+        next_retry_at: nextRetryAt,
+        last_error: error,
+        error_type: errorType,
+        locked_by: null,
+        lease_expires_at: null,
+        updated_at: now,
+      }).eq('id', id);
+    }
+    const found = localStore.outboxEvents.find(e => e.id === id);
+    if (found) {
+      found.status = 'retry_pending';
+      found.nextRetryAt = nextRetryAt;
+      found.lastError = error;
+      found.errorType = errorType;
+      found.lockedBy = null;
+      found.leaseExpiresAt = null;
+      found.updatedAt = now;
+    }
+  },
+
+  async markOutboxDeadLetter(id: string, error: string, errorType: string) {
+    const now = new Date().toISOString();
+    if (supabase) {
+      await supabase.from('webhook_outbox').update({
+        status: 'dead_letter',
+        last_error: error,
+        error_type: errorType,
+        locked_by: null,
+        lease_expires_at: null,
+        updated_at: now,
+      }).eq('id', id);
+    }
+    const found = localStore.outboxEvents.find(e => e.id === id);
+    if (found) {
+      found.status = 'dead_letter';
+      found.lastError = error;
+      found.errorType = errorType;
+      found.lockedBy = null;
+      found.leaseExpiresAt = null;
+      found.updatedAt = now;
+    }
+  },
+
+  async getOutboxEvents(status?: OutboxStatus): Promise<OutboxEvent[]> {
+    if (supabase) {
+      let q = supabase.from('webhook_outbox').select('*').order('created_at', { ascending: false });
+      if (status) q = q.eq('status', status);
+      const { data, error } = await q;
+      if (!error && data) {
+        return data.map((r: any) => ({
+          id: r.id,
+          eventName: r.event_name,
+          eventOrigin: r.event_origin,
+          recordType: r.record_type,
+          recordId: r.record_id,
+          payload: r.payload,
+          status: r.status,
+          attempts: r.attempts,
+          maxAttempts: r.max_attempts,
+          nextRetryAt: r.next_retry_at,
+          leaseExpiresAt: r.lease_expires_at,
+          lockedBy: r.locked_by,
+          lastError: r.last_error,
+          errorType: r.error_type,
+          deliveredAt: r.delivered_at,
+          createdAt: r.created_at,
+          updatedAt: r.updated_at,
+        }));
+      }
+    }
+    if (status) return localStore.outboxEvents.filter(e => e.status === status);
+    return localStore.outboxEvents;
+  },
+
+  // ─── Atomic Mutations via PostgreSQL RPC ───
+  async saveLeadWithOutbox(lead: Lead, outboxEvent?: OutboxEvent): Promise<Lead> {
+    if (supabase) {
+      const { error } = await supabase.rpc('rpc_save_lead_with_outbox', {
+        p_lead: lead,
+        p_outbox: outboxEvent ? {
+          id: outboxEvent.id,
+          eventName: outboxEvent.eventName,
+          payload: outboxEvent.payload,
+        } : null,
+      });
+      if (error && config.nodeEnv === 'production') throw error;
+    }
+
+    // Update in-memory store atomically
+    const idx = localStore.leads.findIndex(l => l.id === lead.id);
+    if (idx !== -1) localStore.leads[idx] = { ...localStore.leads[idx], ...lead };
+    else localStore.leads.unshift(lead);
+
+    if (outboxEvent) {
+      localStore.outboxEvents.unshift(outboxEvent);
+    }
+    return lead;
+  },
+
+  async softDeleteWithOutbox(table: 'leads' | 'appointments' | 'deals', id: string, outboxEvent?: OutboxEvent): Promise<boolean> {
+    const now = new Date().toISOString();
+    if (supabase) {
+      const { error } = await supabase.rpc('rpc_soft_delete_record_with_outbox', {
+        p_table: table,
+        p_id: id,
+        p_outbox: outboxEvent ? {
+          id: outboxEvent.id,
+          eventName: outboxEvent.eventName,
+          payload: outboxEvent.payload,
+        } : null,
+      });
+      if (error && config.nodeEnv === 'production') throw error;
+    }
+
+    if (table === 'leads') {
+      const l = localStore.leads.find(x => x.id === id);
+      if (l) { l.isDeleted = true; l.deletedAt = now; }
+    } else if (table === 'appointments') {
+      const a = localStore.appointments.find(x => x.id === id);
+      if (a) { a.isDeleted = true; a.deletedAt = now; }
+    } else if (table === 'deals') {
+      const d = localStore.deals.find(x => x.id === id);
+      if (d) { d.isDeleted = true; d.deletedAt = now; }
+    }
+
+    if (outboxEvent) {
+      localStore.outboxEvents.unshift(outboxEvent);
+    }
+    return true;
+  },
+
+  async saveAppointmentWithOutbox(appointment: Appointment, outboxEvent?: OutboxEvent): Promise<Appointment> {
+    if (supabase) {
+      const { error } = await supabase.rpc('rpc_save_appointment_with_outbox', {
+        p_appointment: appointment,
+        p_outbox: outboxEvent ? {
+          id: outboxEvent.id,
+          eventName: outboxEvent.eventName,
+          payload: outboxEvent.payload,
+        } : null,
+      });
+      if (error && config.nodeEnv === 'production') throw error;
+    }
+
+    const idx = localStore.appointments.findIndex(a => a.id === appointment.id);
+    if (idx !== -1) localStore.appointments[idx] = { ...localStore.appointments[idx], ...appointment };
+    else localStore.appointments.unshift(appointment);
+
+    if (outboxEvent) {
+      localStore.outboxEvents.unshift(outboxEvent);
+    }
+    return appointment;
+  },
+
+  async saveDealWithOutbox(deal: Deal, outboxEvent?: OutboxEvent): Promise<Deal> {
+    if (supabase) {
+      const { error } = await supabase.rpc('rpc_save_deal_with_outbox', {
+        p_deal: deal,
+        p_outbox: outboxEvent ? {
+          id: outboxEvent.id,
+          eventName: outboxEvent.eventName,
+          payload: outboxEvent.payload,
+        } : null,
+      });
+      if (error && config.nodeEnv === 'production') throw error;
+    }
+
+    const idx = localStore.deals.findIndex(d => d.id === deal.id);
+    if (idx !== -1) localStore.deals[idx] = { ...localStore.deals[idx], ...deal };
+    else localStore.deals.unshift(deal);
+
+    if (outboxEvent) {
+      localStore.outboxEvents.unshift(outboxEvent);
+    }
+    return deal;
+  },
+
+  // ─── Operational Queries (Excluding Soft-Deleted Rows) ───
+  async getLeads(includeDeleted = false): Promise<Lead[]> {
+    if (supabase) {
+      let q = supabase.from('leads').select('*').order('last_activity', { ascending: false });
+      if (!includeDeleted) q = q.eq('is_deleted', false);
+      const { data, error } = await q;
+      if (error && config.nodeEnv === 'production') throw error;
+      if (!error && data) {
+        return data.map(r => ({
+          id: r.id,
+          name: r.name,
+          email: r.email,
+          phone: r.phone,
+          source: r.source,
+          status: r.status,
+          temperature: r.temperature,
+          pipelineStage: r.pipeline_stage,
+          stageHistory: r.stage_history || [r.pipeline_stage],
+          dateReceived: r.date_received,
+          lastActivity: r.last_activity,
+          nextAction: r.next_action,
+          aiSummary: r.ai_summary,
+          aiQualification: r.ai_qualification,
+          customerIntent: r.customer_intent,
+          urgency: r.urgency,
+          notes: r.notes || [],
+          firstTouchSource: r.first_touch_source || r.source,
+          lastTouchSource: r.last_touch_source || r.source,
+          isDeleted: r.is_deleted,
+          deletedAt: r.deleted_at,
+        }));
+      }
+    }
+    return includeDeleted ? localStore.leads : localStore.leads.filter(l => !l.isDeleted);
+  },
+
+  async insertLead(lead: Lead): Promise<Lead> {
+    return this.saveLeadWithOutbox(lead);
+  },
+
+  async updateLead(leadId: string, patch: Partial<Lead>): Promise<Lead | null> {
+    const leads = await this.getLeads(true);
+    const existing = leads.find(l => l.id === leadId);
+    if (!existing) return null;
+    const merged = { ...existing, ...patch, lastActivity: new Date().toISOString() };
+    return this.saveLeadWithOutbox(merged);
+  },
+
+  async deleteLead(leadId: string): Promise<boolean> {
+    return this.softDeleteWithOutbox('leads', leadId);
+  },
+
+  // Appointments
+  async getAppointments(includeDeleted = false): Promise<Appointment[]> {
+    if (supabase) {
+      let q = supabase.from('appointments').select('*').order('date', { ascending: true });
+      if (!includeDeleted) q = q.eq('is_deleted', false);
+      const { data, error } = await q;
+      if (error && config.nodeEnv === 'production') throw error;
+      if (!error && data) {
+        return data.map(r => ({
+          id: r.id,
+          leadId: r.lead_id,
+          customerName: r.customer_name,
+          customerPhone: r.customer_phone,
+          customerEmail: r.customer_email,
+          type: r.type,
+          date: r.date,
+          time: r.time,
+          duration: r.duration,
+          assignedTo: r.assigned_to,
+          assignedTechnician: r.assigned_technician,
+          location: r.location,
+          address: r.address || r.location,
+          status: r.status,
+          notes: r.notes || '',
+          outcome: r.outcome,
+          dealId: r.deal_id,
+          reminders: r.reminders || [],
+          isDeleted: r.is_deleted,
+          deletedAt: r.deleted_at,
+        }));
+      }
+    }
+    return includeDeleted ? localStore.appointments : localStore.appointments.filter(a => !a.isDeleted);
+  },
+
+  async insertAppointment(appointment: Appointment): Promise<Appointment> {
+    return this.saveAppointmentWithOutbox(appointment);
+  },
+
+  async updateAppointment(id: string, patch: Partial<Appointment>): Promise<Appointment | null> {
+    const apts = await this.getAppointments(true);
+    const existing = apts.find(a => a.id === id);
+    if (!existing) return null;
+    const merged = { ...existing, ...patch };
+    return this.saveAppointmentWithOutbox(merged);
+  },
+
+  async deleteAppointment(id: string): Promise<boolean> {
+    return this.softDeleteWithOutbox('appointments', id);
+  },
+
+  // Deals / Jobs
+  async getDeals(includeDeleted = false): Promise<Deal[]> {
+    if (supabase) {
+      let q = supabase.from('deals').select('*').order('created_date', { ascending: false });
+      if (!includeDeleted) q = q.eq('is_deleted', false);
+      const { data, error } = await q;
+      if (error && config.nodeEnv === 'production') throw error;
+      if (!error && data) {
+        return data.map(r => ({
+          id: r.id,
+          leadId: r.lead_id,
+          appointmentId: r.appointment_id,
+          customerName: r.customer_name,
+          contractValue: Number(r.contract_value),
+          potentialValue: Number(r.potential_value || 0),
+          status: r.status,
+          lossReason: r.loss_reason,
+          aiSummary: r.ai_summary,
+          createdDate: r.created_date,
+          closedDate: r.closed_date,
+          followUpDate: r.follow_up_date,
+          isDeleted: r.is_deleted,
+          deletedAt: r.deleted_at,
+        }));
+      }
+    }
+    return includeDeleted ? localStore.deals : localStore.deals.filter(d => !d.isDeleted);
+  },
+
+  async insertDeal(deal: Deal): Promise<Deal> {
+    return this.saveDealWithOutbox(deal);
+  },
+
+  async updateDeal(id: string, patch: Partial<Deal>): Promise<Deal | null> {
+    const deals = await this.getDeals(true);
+    const existing = deals.find(d => d.id === id);
+    if (!existing) return null;
+    const merged = { ...existing, ...patch };
+    return this.saveDealWithOutbox(merged);
+  },
+
+  async deleteDeal(id: string): Promise<boolean> {
+    return this.softDeleteWithOutbox('deals', id);
+  },
+
+  // Calls
+  async getCalls(): Promise<Call[]> {
+    if (supabase) {
+      const { data, error } = await supabase.from('calls').select('*').order('date', { ascending: false });
+      if (error && config.nodeEnv === 'production') throw error;
+      if (!error && data) {
+        return data.map(r => ({
+          id: r.id,
+          leadId: r.lead_id,
+          customerName: r.customer_name,
+          direction: r.direction,
+          aiAgent: r.ai_agent,
+          phoneNumber: r.phone_number,
+          provider: r.provider || 'vapi',
+          externalCallId: r.external_call_id,
+          callStatus: r.call_status || 'completed',
+          date: r.date,
+          duration: r.duration,
+          cost: Number(r.cost),
+          outcome: r.outcome,
+          transcript: r.transcript,
+          aiSummary: r.ai_summary,
+          customerIntent: r.customer_intent,
+          questionsAndObjections: r.questions_and_objections || [],
+          nextAction: r.next_action,
+          linkedAppointmentId: r.linked_appointment_id,
+          linkedDealId: r.linked_deal_id,
+          recordingUrl: r.recording_url,
+        }));
+      }
+    }
+    return localStore.calls;
+  },
+
+  async insertCall(call: Call): Promise<Call> {
+    if (supabase) {
+      const { error } = await supabase.from('calls').insert({
+        id: call.id,
+        lead_id: call.leadId,
+        customer_name: call.customerName,
+        direction: call.direction,
+        ai_agent: call.aiAgent,
+        phone_number: call.phoneNumber,
+        provider: call.provider || 'vapi',
+        external_call_id: call.externalCallId,
+        call_status: call.callStatus || 'completed',
+        date: call.date,
+        duration: call.duration,
+        cost: call.cost,
+        outcome: call.outcome,
+        transcript: call.transcript,
+        ai_summary: call.aiSummary,
+        customer_intent: call.customerIntent,
+        questions_and_objections: call.questionsAndObjections,
+        next_action: call.nextAction,
+        linked_appointment_id: call.linkedAppointmentId,
+        linked_deal_id: call.linkedDealId,
+        recording_url: call.recordingUrl,
+      });
+      if (error && config.nodeEnv === 'production') throw error;
+    }
+    localStore.calls.unshift(call);
+    return call;
+  },
+
+  async updateCall(id: string, patch: Partial<Call>): Promise<Call | null> {
+    if (supabase) {
+      const updateData: Record<string, any> = {};
+      if (patch.outcome !== undefined) updateData.outcome = patch.outcome;
+      await supabase.from('calls').update(updateData).eq('id', id);
+    }
+    const idx = localStore.calls.findIndex(c => c.id === id);
+    if (idx !== -1) {
+      localStore.calls[idx] = { ...localStore.calls[idx], ...patch };
+      return localStore.calls[idx];
+    }
+    return null;
+  },
+
+  // ─── WhatsApp / SMS Messages & Conversations ───
+  async getConversations(): Promise<Conversation[]> {
+    if (supabase) {
+      const { data: convData } = await supabase.from('conversations').select('*').order('last_message_date', { ascending: false });
+      const { data: msgData } = await supabase.from('messages').select('*').order('date', { ascending: true });
+      if (convData) {
+        return convData.map(c => ({
+          id: c.id,
+          leadId: c.lead_id,
+          customerName: c.customer_name,
+          channel: c.channel,
+          lastMessageDate: c.last_message_date,
+          messages: (msgData || []).filter(m => m.conversation_id === c.id).map(m => ({
+            id: m.id,
+            leadId: m.lead_id,
+            customerName: m.customer_name,
+            channel: m.channel,
+            direction: m.direction,
+            content: m.content,
+            date: m.date,
+            status: m.status,
+          })),
+        }));
+      }
+    }
+    return localStore.conversations;
+  },
+
+  async getMessages(conversationId?: string, leadId?: string): Promise<Message[]> {
+    if (supabase) {
+      let q = supabase.from('messages').select('*').order('date', { ascending: true });
+      if (conversationId) q = q.eq('conversation_id', conversationId);
+      if (leadId) q = q.eq('lead_id', leadId);
+      const { data, error } = await q;
+      if (!error && data) {
+        return data.map(m => ({
+          id: m.id,
+          leadId: m.lead_id,
+          customerName: m.customer_name,
+          channel: m.channel,
+          direction: m.direction,
+          content: m.content,
+          date: m.date,
+          status: m.status,
+        }));
+      }
+    }
+    let msgs = localStore.messages;
+    if (conversationId) msgs = msgs.filter(m => (m as any).conversationId === conversationId);
+    if (leadId) msgs = msgs.filter(m => m.leadId === leadId);
+    return msgs;
+  },
+
+  async insertMessage(message: Message, conversationId?: string): Promise<Message> {
+    const now = new Date().toISOString();
+    let convId = conversationId;
+
+    if (!convId) {
+      // Find or create conversation
+      const convs = await this.getConversations();
+      let conv = convs.find(c => c.leadId === message.leadId && c.channel === message.channel);
+      if (!conv) {
+        convId = `conv-${Date.now()}`;
+        const newConv: Conversation = {
+          id: convId,
+          leadId: message.leadId,
+          customerName: message.customerName,
+          channel: message.channel,
+          lastMessageDate: message.date || now,
+          messages: [],
+        };
+        if (supabase) {
+          await supabase.from('conversations').insert({
+            id: newConv.id,
+            lead_id: newConv.leadId,
+            customer_name: newConv.customerName,
+            channel: newConv.channel,
+            last_message_date: newConv.lastMessageDate,
+          });
+        }
+        localStore.conversations.unshift(newConv);
+      } else {
+        convId = conv.id;
+      }
+    }
+
+    if (supabase) {
+      await supabase.from('messages').insert({
+        id: message.id,
+        conversation_id: convId,
+        lead_id: message.leadId,
+        customer_name: message.customerName,
+        channel: message.channel,
+        direction: message.direction,
+        content: message.content,
+        date: message.date || now,
+        status: message.status || 'sent',
+      });
+      await supabase.from('conversations').update({ last_message_date: message.date || now }).eq('id', convId);
+    }
+
+    const conv = localStore.conversations.find(c => c.id === convId);
+    if (conv) {
+      conv.lastMessageDate = message.date || now;
+      conv.messages.push(message);
+    }
+    localStore.messages.push({ ...message, conversationId: convId } as any);
+    return message;
+  },
+
+  async updateMessageStatus(id: string, status: string): Promise<boolean> {
+    if (supabase) {
+      await supabase.from('messages').update({ status }).eq('id', id);
+    }
+    const msg = localStore.messages.find(m => m.id === id);
+    if (msg) msg.status = status as any;
+    for (const c of localStore.conversations) {
+      const m = c.messages.find(x => x.id === id);
+      if (m) m.status = status as any;
+    }
+    return true;
+  },
+
+  // Automations & Executions
+  async getAutomations(): Promise<Automation[]> {
+    if (supabase) {
+      const { data: autoData } = await supabase.from('automations').select('*');
+      const { data: execData } = await supabase.from('automation_executions').select('*').order('date', { ascending: false });
+
+      if (autoData) {
+        return autoData.map(a => ({
+          id: a.id,
+          name: a.name,
+          description: a.description,
+          status: a.status,
+          totalExecutions: a.total_executions,
+          successfulExecutions: a.successful_executions,
+          failedExecutions: a.failed_executions,
+          lastRun: a.last_run,
+          recentExecutions: (execData || [])
+            .filter(e => e.automation_id === a.id)
+            .slice(0, 10)
+            .map(e => ({
+              id: e.id,
+              date: e.date,
+              status: e.status,
+              relatedCustomer: e.related_customer,
+              message: e.message,
+            })),
+        }));
+      }
+    }
+    return localStore.automations;
+  },
+
+  async recordAutomationExecution(automationId: string, execution: { status: 'success' | 'failed'; relatedCustomer?: string; message: string }) {
+    const now = new Date().toISOString();
+    const execId = `exec-${Date.now()}`;
+
+    if (supabase) {
+      await supabase.from('automation_executions').insert({
+        id: execId,
+        automation_id: automationId,
+        date: now,
+        status: execution.status,
+        related_customer: execution.relatedCustomer,
+        message: execution.message,
+      });
+
+      const auto = localStore.automations.find(a => a.id === automationId);
+      if (auto) {
+        const isSuccess = execution.status === 'success';
+        await supabase.from('automations').update({
+          total_executions: auto.totalExecutions + 1,
+          successful_executions: auto.successfulExecutions + (isSuccess ? 1 : 0),
+          failed_executions: auto.failedExecutions + (isSuccess ? 0 : 1),
+          last_run: now,
+        }).eq('id', automationId);
+      }
+    }
+
+    const auto = localStore.automations.find(a => a.id === automationId);
+    if (auto) {
+      auto.totalExecutions++;
+      if (execution.status === 'success') auto.successfulExecutions++;
+      else auto.failedExecutions++;
+      auto.lastRun = now;
+      auto.recentExecutions.unshift({
+        id: execId,
+        date: now,
+        status: execution.status,
+        relatedCustomer: execution.relatedCustomer,
+        message: execution.message,
+      });
+      if (auto.recentExecutions.length > 20) auto.recentExecutions.pop();
+    }
+  },
+
+  // Campaigns
+  async getCampaigns(): Promise<Campaign[]> {
+    if (supabase) {
+      const { data: campData } = await supabase.from('campaigns').select('*');
+      const { data: custData } = await supabase.from('campaign_customers').select('*');
+
+      if (campData) {
+        return campData.map(c => ({
+          id: c.id,
+          name: c.name,
+          status: c.status,
+          startDate: c.start_date,
+          endDate: c.end_date,
+          totalCustomers: c.total_customers,
+          contactedCustomers: c.contacted_customers,
+          respondedCustomers: c.responded_customers,
+          successfulOutcomes: c.successful_outcomes,
+          description: c.description,
+          fields: c.fields || [],
+          metrics: c.metrics || [],
+          customers: (custData || [])
+            .filter(cust => cust.campaign_id === c.id)
+            .map(cust => ({
+              id: cust.id,
+              name: cust.name,
+              phone: cust.phone,
+              email: cust.email,
+              status: cust.status,
+              lastContact: cust.last_contact,
+              outcome: cust.outcome,
+              notes: cust.notes,
+              ...(cust.custom_data || {}),
+            })),
+        }));
+      }
+    }
+    return localStore.campaigns;
+  },
+
+  // Costs
+  async getCosts(): Promise<CostEntry[]> {
+    if (supabase) {
+      const { data, error } = await supabase.from('cost_entries').select('*').order('date', { ascending: false });
+      if (!error && data) {
+        return data.map(r => ({
+          id: r.id,
+          category: r.category,
+          provider: r.provider,
+          amount: Number(r.amount),
+          currency: r.currency,
+          date: r.date,
+          description: r.description,
+          usageQuantity: r.usage_quantity ? Number(r.usage_quantity) : undefined,
+          usageUnit: r.usage_unit,
+          modelName: r.model_name,
+          recordType: r.record_type,
+        }));
+      }
+    }
+    return localStore.costs;
+  },
+
+  async insertCost(cost: CostEntry): Promise<CostEntry> {
+    if (supabase) {
+      await supabase.from('cost_entries').insert({
+        id: cost.id,
+        category: cost.category,
+        provider: cost.provider,
+        amount: cost.amount,
+        currency: cost.currency,
+        date: cost.date,
+        description: cost.description,
+        usage_quantity: cost.usageQuantity,
+        usage_unit: cost.usageUnit,
+        model_name: cost.modelName,
+        record_type: cost.recordType || 'actual',
+      });
+    }
+    localStore.costs.unshift(cost);
+    return cost;
+  },
+
+  // Activities
+  async getActivities(leadId?: string): Promise<ActivityEvent[]> {
+    if (supabase) {
+      let query = supabase.from('activity_events').select('*').order('date', { ascending: false });
+      if (leadId) query = query.eq('lead_id', leadId);
+      const { data, error } = await query;
+      if (!error && data) {
+        return data.map(r => ({
+          id: r.id,
+          leadId: r.lead_id,
+          type: r.type,
+          description: r.description,
+          date: r.date,
+          metadata: r.metadata,
+        }));
+      }
+    }
+    if (leadId) return localStore.activities.filter(a => a.leadId === leadId);
+    return localStore.activities;
+  },
+
+  async insertActivity(activity: ActivityEvent): Promise<ActivityEvent> {
+    if (supabase) {
+      await supabase.from('activity_events').insert({
+        id: activity.id,
+        lead_id: activity.leadId,
+        type: activity.type,
+        description: activity.description,
+        date: activity.date,
+        metadata: activity.metadata || {},
+      });
+    }
+    localStore.activities.unshift(activity);
+    return activity;
+  },
+};

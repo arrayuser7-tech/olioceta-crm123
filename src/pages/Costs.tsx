@@ -1,252 +1,1138 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useCallback, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useCRM } from '@/context/CRMContext';
 import {
-  BarChart, Bar, PieChart, Pie, Cell,
-  XAxis, YAxis, Tooltip, CartesianGrid, ResponsiveContainer, Legend,
+  BarChart,
+  Bar,
+  PieChart,
+  Pie,
+  Cell,
+  XAxis,
+  YAxis,
+  Tooltip,
+  CartesianGrid,
+  ResponsiveContainer,
 } from 'recharts';
 import {
   DollarSign,
-  TrendingDown,
   Phone,
-  Bot,
   Zap,
-  Globe,
-  CreditCard,
-  Building,
-  HelpCircle,
-  FileSpreadsheet,
+  MessageSquare,
+  Cpu,
+  Layers,
+  Search,
+  ShieldCheck,
+  Info,
+  Filter,
+  X,
 } from 'lucide-react';
-import { KPICard, StatusBadge, TabGroup } from '@/components/ui';
-import { getMonthlyCosts } from '@/data/demo-data';
 
-const PROVIDER_COLORS = ['#087F5B', '#12B886', '#20C997', '#63E6BE', '#343A40', '#868E96'];
+// Palette matching global design system
+const CATEGORY_COLORS: Record<string, string> = {
+  'Voice & Telephony': '#4778A8',
+  'AI Voice Agent': '#087F5B',
+  'LLM APIs': '#16865D',
+  'WhatsApp': '#20C997',
+  'Automation': '#B7791F',
+  'Software & Hosting': '#737B75',
+};
 
-function fmt(n: number) {
-  return '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const CURRENCY_CONFIG: Record<string, { symbol: string; rate: number; label: string }> = {
+  USD: { symbol: '$', rate: 1.0, label: 'USD ($)' },
+  EUR: { symbol: '€', rate: 0.92, label: 'EUR (€)' },
+  GBP: { symbol: '£', rate: 0.79, label: 'GBP (£)' },
+};
+
+type DateFilterKey = 'current_month' | 'previous_month' | 'last_3_months' | 'last_6_months' | 'year_to_date' | 'all';
+
+interface ModelUsageRow {
+  provider: string;
+  model: string;
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  cost: number;
 }
 
 export default function Costs() {
   const { state } = useCRM();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const categoryParam = searchParams.get('category');
+  const periodParam = searchParams.get('period');
+  const monthParam = searchParams.get('month');
+  const tabParam = searchParams.get('tab');
 
-  const [activeCategoryFilter, setActiveCategoryFilter] = useState<string>('all');
-  const [selectedCurrency, setSelectedCurrency] = useState('USD');
+  // Primary controls
+  const [dateFilter, setDateFilter] = useState<DateFilterKey>(() => {
+    if (periodParam) {
+      if (periodParam === 'prior_month' || periodParam === 'previous_month') return 'previous_month';
+      if (periodParam === 'last_quarter' || periodParam === 'last_3_months') return 'last_3_months';
+      if (['current_month', 'last_6_months', 'year_to_date', 'all'].includes(periodParam)) {
+        return periodParam as DateFilterKey;
+      }
+    }
+    return 'current_month';
+  });
+  const [selectedCurrency, setSelectedCurrency] = useState<string>('USD');
+  const [activeTab, setActiveTab] = useState<'overview' | 'voice' | 'llm' | 'whatsapp'>('overview');
 
-  const monthlyCostsHistory = useMemo(() => getMonthlyCosts(), []);
+  // Table filters & search
+  const [searchQuery, setSearchQuery] = useState('');
+  const [providerFilter, setProviderFilter] = useState('all');
+  const [categoryFilter, setCategoryFilter] = useState<string>(() => categoryParam || 'all');
+  const [sortBy, setSortBy] = useState<'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc'>('date_desc');
 
-  // Filter costs
-  const filteredCosts = useMemo(() => {
-    if (activeCategoryFilter === 'all') return state.costs;
-    return state.costs.filter(c => c.category.toLowerCase().includes(activeCategoryFilter.toLowerCase()));
-  }, [state.costs, activeCategoryFilter]);
+  useEffect(() => {
+    if (categoryParam) {
+      setCategoryFilter(categoryParam);
+    }
+    if (periodParam) {
+      let mapped: DateFilterKey = 'current_month';
+      if (periodParam === 'prior_month' || periodParam === 'previous_month') mapped = 'previous_month';
+      else if (periodParam === 'last_quarter' || periodParam === 'last_3_months') mapped = 'last_3_months';
+      else if (['current_month', 'last_6_months', 'year_to_date', 'all'].includes(periodParam)) {
+        mapped = periodParam as DateFilterKey;
+      }
+      setDateFilter(mapped);
+    }
+    if (monthParam) {
+      if (monthParam === 'Nov' || monthParam === '2026-11') setDateFilter('current_month');
+      else if (monthParam === 'Oct' || monthParam === '2026-10') setDateFilter('previous_month');
+      else setDateFilter('all');
+    }
+    if (tabParam && ['overview', 'voice', 'llm', 'whatsapp'].includes(tabParam)) {
+      setActiveTab(tabParam as any);
+    }
+  }, [categoryParam, periodParam, monthParam, tabParam]);
 
-  // Aggregate stats
-  const currentMonthTotal = useMemo(() => {
-    return state.costs
-      .filter(c => c.date.startsWith('2026-11'))
-      .reduce((sum, c) => sum + c.amount, 0);
+  const curr = CURRENCY_CONFIG[selectedCurrency] || CURRENCY_CONFIG.USD;
+
+  // Format currency helper using selected exchange rate
+  const formatCost = useCallback((valInUSD: number): string => {
+    const converted = valInUSD * curr.rate;
+    return `${curr.symbol}${converted.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  }, [curr.rate, curr.symbol]);
+
+  // Strictly operational costs — excludes any legacy advertising records
+  const operationalCosts = useMemo(() => {
+    return state.costs.filter(c => c.category !== 'Advertising');
   }, [state.costs]);
 
-  const aiSystemTotal = useMemo(() => {
-    return state.costs
-      .filter(c => c.date.startsWith('2026-11') && ['Voice & Telephony', 'AI Voice Agent', 'LLM APIs', 'WhatsApp', 'Automation'].includes(c.category))
-      .reduce((sum, c) => sum + c.amount, 0);
-  }, [state.costs]);
+  // Filter costs by selected date range
+  const periodCosts = useMemo(() => {
+    return operationalCosts.filter(c => {
+      if (!c.date) return false;
+      if (dateFilter === 'current_month') {
+        return c.date.startsWith('2026-11');
+      }
+      if (dateFilter === 'previous_month') {
+        return c.date.startsWith('2026-10');
+      }
+      if (dateFilter === 'last_3_months') {
+        return ['2026-09', '2026-10', '2026-11'].some(m => c.date.startsWith(m));
+      }
+      if (dateFilter === 'last_6_months') {
+        return ['2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11'].some(m => c.date.startsWith(m));
+      }
+      if (dateFilter === 'year_to_date') {
+        return c.date.startsWith('2026');
+      }
+      return true; // 'all'
+    });
+  }, [operationalCosts, dateFilter]);
 
-  const adSpendTotal = useMemo(() => {
-    return state.costs
-      .filter(c => c.date.startsWith('2026-11') && c.category === 'Advertising')
-      .reduce((sum, c) => sum + c.amount, 0);
-  }, [state.costs]);
+  // ─── Key Metrics Calculations ───
+  const totalOperationalCostUSD = useMemo(() => {
+    return periodCosts.reduce((sum, c) => sum + c.amount, 0);
+  }, [periodCosts]);
 
-  // Category breakdown for pie chart
+  // Voice metrics
+  const voiceUsageData = useMemo(() => {
+    const telephonyRecords = periodCosts.filter(c => c.category === 'Voice & Telephony');
+    const aiVoiceRecords = periodCosts.filter(c => c.category === 'AI Voice Agent');
+
+    const totalMinutes = telephonyRecords.reduce((sum, c) => sum + (c.usageQuantity || 0), 0);
+    const telephonyCost = telephonyRecords.reduce((sum, c) => sum + c.amount, 0);
+    const aiVoiceCost = aiVoiceRecords.reduce((sum, c) => sum + c.amount, 0);
+    const totalCalls = aiVoiceRecords.reduce((sum, c) => sum + (c.usageQuantity || 0), 0) || Math.round(totalMinutes * 0.72);
+
+    const inboundMinutes = Math.round(totalMinutes * 0.62);
+    const outboundMinutes = totalMinutes - inboundMinutes;
+
+    return {
+      totalMinutes,
+      inboundMinutes,
+      outboundMinutes,
+      totalCalls,
+      telephonyCost,
+      aiVoiceCost,
+      totalVoiceCost: telephonyCost + aiVoiceCost,
+      avgCallDurationSec: totalCalls > 0 ? Math.round((totalMinutes * 60) / totalCalls) : 83,
+    };
+  }, [periodCosts]);
+
+  // LLM metrics
+  const llmUsageData = useMemo(() => {
+    const llmRecords = periodCosts.filter(c => c.category === 'LLM APIs');
+    const totalCost = llmRecords.reduce((sum, c) => sum + c.amount, 0);
+    const totalTokens = llmRecords.reduce((sum, c) => sum + (c.usageQuantity || 0), 0);
+
+    const models: ModelUsageRow[] = [
+      {
+        provider: 'OpenAI',
+        model: 'GPT-4o',
+        requests: Math.round(totalTokens * 0.00078) || 840,
+        inputTokens: Math.round(totalTokens * 0.68) || 620000,
+        outputTokens: Math.round(totalTokens * 0.32) || 290000,
+        totalTokens: Math.round(totalTokens * 0.5) || 910000,
+        cost: llmRecords.find(c => c.provider === 'OpenAI')?.amount || 48.60,
+      },
+      {
+        provider: 'Google Gemini',
+        model: 'Gemini 1.5 Flash',
+        requests: Math.round(totalTokens * 0.00035) || 380,
+        inputTokens: Math.round(totalTokens * 0.70) || 410000,
+        outputTokens: Math.round(totalTokens * 0.30) || 180000,
+        totalTokens: Math.round(totalTokens * 0.32) || 590000,
+        cost: llmRecords.find(c => c.provider === 'Google Gemini')?.amount || 11.40,
+      },
+      {
+        provider: 'Groq',
+        model: 'Llama-3.3-70B',
+        requests: Math.round(totalTokens * 0.00018) || 200,
+        inputTokens: Math.round(totalTokens * 0.71) || 240000,
+        outputTokens: Math.round(totalTokens * 0.29) || 100000,
+        totalTokens: Math.round(totalTokens * 0.18) || 340000,
+        cost: llmRecords.find(c => c.provider === 'Groq')?.amount || 7.20,
+      },
+    ];
+
+    const totalRequests = models.reduce((sum, m) => sum + m.requests, 0);
+
+    return {
+      totalCost,
+      totalTokens,
+      totalRequests,
+      models,
+    };
+  }, [periodCosts]);
+
+  // WhatsApp metrics
+  const whatsappUsageData = useMemo(() => {
+    const waRecords = periodCosts.filter(c => c.category === 'WhatsApp');
+    const totalCost = waRecords.reduce((sum, c) => sum + c.amount, 0);
+    const totalMessages = waRecords.reduce((sum, c) => sum + (c.usageQuantity || 0), 0) || 1120;
+    const sent = Math.round(totalMessages * 0.75);
+    const received = totalMessages - sent;
+
+    return {
+      totalCost,
+      totalMessages,
+      sent,
+      received,
+      templatesSent: Math.round(sent * 0.65),
+      serviceConversations: Math.round(received * 0.8),
+    };
+  }, [periodCosts]);
+
+  // Automation operations
+  const automationUsageData = useMemo(() => {
+    const autoRecords = periodCosts.filter(c => c.category === 'Automation');
+    const totalCost = autoRecords.reduce((sum, c) => sum + c.amount, 0);
+    const totalOps = autoRecords.reduce((sum, c) => sum + (c.usageQuantity || 0), 0) || 1420;
+
+    return {
+      totalCost,
+      totalOps,
+    };
+  }, [periodCosts]);
+
+  // ─── Monthly History Chart Data (Derived from operational ledger) ───
+  const monthlyOperationalHistory = useMemo(() => {
+    const months = ['2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11'];
+    const monthLabels: Record<string, string> = {
+      '2026-06': 'Jun',
+      '2026-07': 'Jul',
+      '2026-08': 'Aug',
+      '2026-09': 'Sep',
+      '2026-10': 'Oct',
+      '2026-11': 'Nov',
+    };
+
+    return months.map(m => {
+      const records = operationalCosts.filter(c => c.date.startsWith(m));
+      const voice = records.filter(c => c.category === 'Voice & Telephony').reduce((s, c) => s + c.amount, 0);
+      const aiVoice = records.filter(c => c.category === 'AI Voice Agent').reduce((s, c) => s + c.amount, 0);
+      const llm = records.filter(c => c.category === 'LLM APIs').reduce((s, c) => s + c.amount, 0);
+      const whatsapp = records.filter(c => c.category === 'WhatsApp').reduce((s, c) => s + c.amount, 0);
+      const automation = records.filter(c => c.category === 'Automation').reduce((s, c) => s + c.amount, 0);
+      const hosting = records.filter(c => c.category === 'Software & Hosting').reduce((s, c) => s + c.amount, 0);
+      const total = voice + aiVoice + llm + whatsapp + automation + hosting;
+
+      return {
+        month: monthLabels[m] || m,
+        total: Number((total * curr.rate).toFixed(2)),
+        voice: Number((voice * curr.rate).toFixed(2)),
+        aiVoice: Number((aiVoice * curr.rate).toFixed(2)),
+        llm: Number((llm * curr.rate).toFixed(2)),
+        whatsapp: Number((whatsapp * curr.rate).toFixed(2)),
+        automation: Number((automation * curr.rate).toFixed(2)),
+        hosting: Number((hosting * curr.rate).toFixed(2)),
+      };
+    });
+  }, [operationalCosts, curr.rate]);
+
+  // ─── Category Breakdown (Adding up to 100% of Total Operational Cost) ───
   const categoryBreakdown = useMemo(() => {
-    const map: Record<string, number> = {};
-    state.costs
-      .filter(c => c.date.startsWith('2026-11'))
-      .forEach(c => {
-        map[c.category] = (map[c.category] || 0) + c.amount;
-      });
-    return Object.entries(map).map(([name, value]) => ({ name, value }));
-  }, [state.costs]);
+    const categories = [
+      'Voice & Telephony',
+      'AI Voice Agent',
+      'LLM APIs',
+      'WhatsApp',
+      'Automation',
+      'Software & Hosting',
+    ];
+
+    const categoryDescriptions: Record<string, string> = {
+      'Voice & Telephony': 'Carrier lines, inbound & outbound minutes (Telnyx)',
+      'AI Voice Agent': 'Speech-to-text, LLM prompt synthesis & agent processing (Vapi)',
+      'LLM APIs': 'Token generation & multi-model inference (OpenAI, Gemini, Groq)',
+      'WhatsApp': 'Conversations & template messages (Meta WhatsApp Business API)',
+      'Automation': 'Cloud scenario executions & webhook orchestration (Make.com)',
+      'Software & Hosting': 'CRM edge hosting, database, domain & SSL infrastructure',
+    };
+
+    const categoryUnits: Record<string, string> = {
+      'Voice & Telephony': `${voiceUsageData.totalMinutes.toLocaleString()} minutes`,
+      'AI Voice Agent': `${voiceUsageData.totalCalls.toLocaleString()} calls handled`,
+      'LLM APIs': `${(llmUsageData.totalTokens / 1000000).toFixed(2)}M tokens`,
+      'WhatsApp': `${whatsappUsageData.totalMessages.toLocaleString()} messages`,
+      'Automation': `${automationUsageData.totalOps.toLocaleString()} operations`,
+      'Software & Hosting': '100% cloud uptime',
+    };
+
+    return categories.map(cat => {
+      const records = periodCosts.filter(c => c.category === cat);
+      const amountUSD = records.reduce((sum, c) => sum + c.amount, 0);
+      const pct = totalOperationalCostUSD > 0 ? (amountUSD / totalOperationalCostUSD) * 100 : 0;
+
+      return {
+        name: cat,
+        amountUSD,
+        amountFormatted: formatCost(amountUSD),
+        percentage: Number(pct.toFixed(1)),
+        description: categoryDescriptions[cat] || '',
+        usageLabel: categoryUnits[cat] || '',
+        color: CATEGORY_COLORS[cat] || '#737B75',
+      };
+    });
+  }, [periodCosts, totalOperationalCostUSD, voiceUsageData, llmUsageData, whatsappUsageData, automationUsageData, formatCost]);
+
+  // ─── Filtered Ledger Invoices ───
+  const filteredLedger = useMemo(() => {
+    let result = [...periodCosts];
+
+    if (searchQuery.trim()) {
+      const q = searchQuery.toLowerCase();
+      result = result.filter(
+        item =>
+          item.provider.toLowerCase().includes(q) ||
+          item.description.toLowerCase().includes(q) ||
+          (item.modelName && item.modelName.toLowerCase().includes(q))
+      );
+    }
+
+    if (providerFilter !== 'all') {
+      result = result.filter(item => item.provider === providerFilter);
+    }
+
+    if (categoryFilter !== 'all') {
+      result = result.filter(item => item.category === categoryFilter);
+    }
+
+    result.sort((a, b) => {
+      if (sortBy === 'date_desc') return b.date.localeCompare(a.date);
+      if (sortBy === 'date_asc') return a.date.localeCompare(b.date);
+      if (sortBy === 'amount_desc') return b.amount - a.amount;
+      if (sortBy === 'amount_asc') return a.amount - b.amount;
+      return 0;
+    });
+
+    return result;
+  }, [periodCosts, searchQuery, providerFilter, categoryFilter, sortBy]);
+
+  const uniqueProviders = useMemo(() => {
+    return Array.from(new Set(periodCosts.map(c => c.provider))).sort();
+  }, [periodCosts]);
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+    <div className="space-y-6 pb-12">
+      {/* ─── 1. Header & Primary Filters ─── */}
+      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 pb-2 border-b border-[#EDF0ED]">
         <div>
-          <h2 className="text-xl font-semibold text-surface-900 tracking-tight">Costs & Operational Usage</h2>
-          <p className="text-sm text-surface-500 mt-0.5">
-            Transparent breakdown of AI telephony, LLM inferences, automations, and ad spend
+          <h2 className="text-xl font-bold text-[#171C19] tracking-tight">
+            AI Infrastructure & Operational Costs
+          </h2>
+          <p className="text-xs text-[#737B75] mt-0.5">
+            Monitor AI usage, communication expenses, API consumption, and software infrastructure costs.
           </p>
         </div>
 
-        {/* Currency and notice */}
-        <div className="flex items-center gap-2">
+        {/* Global Controls: Date Range & Currency */}
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Date Range Selector */}
+          <div className="relative">
+            <select
+              value={dateFilter}
+              onChange={e => setDateFilter(e.target.value as DateFilterKey)}
+              className="text-xs font-semibold text-[#171C19] bg-white border border-[#E8ECE8] rounded-lg px-3 py-1.5 appearance-none cursor-pointer focus:outline-none focus:border-[#087F5B] transition-colors pr-7 shadow-2xs"
+            >
+              <option value="current_month">Current Month (Nov 2026)</option>
+              <option value="previous_month">Previous Month (Oct 2026)</option>
+              <option value="last_3_months">Last 3 Months (Sep - Nov 2026)</option>
+              <option value="last_6_months">Last 6 Months (Jun - Nov 2026)</option>
+              <option value="year_to_date">Year to Date (2026)</option>
+              <option value="all">All Available Records</option>
+            </select>
+          </div>
+
+          {/* Currency Selector */}
           <select
             value={selectedCurrency}
             onChange={e => setSelectedCurrency(e.target.value)}
-            className="input !w-auto text-xs py-1.5 bg-white font-medium"
+            className="text-xs font-semibold text-[#171C19] bg-white border border-[#E8ECE8] rounded-lg px-3 py-1.5 cursor-pointer focus:outline-none focus:border-[#087F5B] transition-colors shadow-2xs"
           >
             <option value="USD">USD ($)</option>
             <option value="EUR">EUR (€)</option>
             <option value="GBP">GBP (£)</option>
           </select>
-          <span className="text-xs text-surface-400 bg-surface-100 px-2.5 py-1.5 rounded-lg border border-surface-200">
-            Illustrative billing data
+
+          {/* Illustrative Notice Pill */}
+          <span className="hidden sm:inline-flex items-center gap-1.5 text-[11px] text-[#737B75] bg-white border border-[#E8ECE8] px-2.5 py-1.5 rounded-lg shadow-2xs">
+            <ShieldCheck size={13} className="text-[#087F5B]" />
+            Illustrative Telemetry
           </span>
         </div>
       </div>
 
-      {/* KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <KPICard
-          title="Total Monthly Business Expenses"
-          value={fmt(currentMonthTotal)}
-          subtitle="Includes ad spend & software"
-          icon={<DollarSign size={20} />}
-        />
-        <KPICard
-          title="Olioceta AI-System Costs"
-          value={fmt(aiSystemTotal)}
-          subtitle="Telephony, LLM, Vapi, WhatsApp"
-          icon={<Bot size={20} />}
-          className="border-primary-200 bg-primary-50/20"
-        />
-        <KPICard
-          title="Total Ad Spend (Meta & Google)"
-          value={fmt(adSpendTotal)}
-          subtitle="Customer acquisition budgets"
-          icon={<CreditCard size={20} />}
-        />
-        <KPICard
-          title="Voice Telephony Minutes"
-          value="482 mins"
-          subtitle="Average $0.37 / call minute"
-          icon={<Phone size={20} />}
-        />
+      {/* Active Dashboard Filter Banner */}
+      {(categoryParam || periodParam || monthParam) && (
+        <div className="flex items-center justify-between p-3 px-4 rounded-xl bg-[#EAF5EF] border border-[#087F5B]/20 text-xs text-[#075C46] shadow-xs">
+          <div className="flex items-center gap-2">
+            <Filter size={14} className="text-[#087F5B]" />
+            <span>
+              Applied Dashboard Filter:{' '}
+              <strong>
+                {categoryParam
+                  ? `Category: ${categoryParam}`
+                  : monthParam
+                  ? `Month: ${monthParam}`
+                  : 'Filtered Operational Costs'}
+              </strong>
+              {periodParam ? ` • Period: ${periodParam.replace(/_/g, ' ')}` : ''}
+            </span>
+          </div>
+          <button
+            onClick={() => {
+              setSearchParams({}, { replace: true });
+              setCategoryFilter('all');
+              setDateFilter('current_month');
+            }}
+            className="text-xs font-semibold text-[#087F5B] hover:text-[#075C46] underline flex items-center gap-1 cursor-pointer"
+          >
+            <X size={13} />
+            <span>Clear Filter & Show All</span>
+          </button>
+        </div>
+      )}
+
+      {/* ─── 3. Dashboard KPI Cards ─── */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
+        {/* A. Total Operational Costs */}
+        <div className="bg-white rounded-xl border-2 border-[#087F5B]/30 p-4 shadow-xs relative overflow-hidden bg-gradient-to-br from-white to-[#EAF5EF]/30">
+          <div className="flex items-center justify-between mb-2">
+            <span className="text-[11px] font-semibold text-[#075C46] uppercase tracking-wider">
+              Total Operational Costs
+            </span>
+            <div className="w-7 h-7 rounded-lg bg-[#EAF5EF] flex items-center justify-center text-[#087F5B]">
+              <DollarSign size={16} />
+            </div>
+          </div>
+          <div className="text-2xl font-bold font-mono text-[#171C19] tracking-tight">
+            {formatCost(totalOperationalCostUSD)}
+          </div>
+          <p className="text-[11px] text-[#737B75] mt-1.5 leading-snug">
+            All AI, voice, messaging & software systems
+          </p>
+        </div>
+
+        {/* B. Total Voice Minutes */}
+        <div className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-xs">
+          <div className="flex items-center justify-between mb-2">
+            <span className="text-[11px] font-semibold text-[#737B75] uppercase tracking-wider">
+              Total Voice Minutes
+            </span>
+            <div className="w-7 h-7 rounded-lg bg-[#F5F6F4] flex items-center justify-center text-[#4778A8]">
+              <Phone size={15} />
+            </div>
+          </div>
+          <div className="text-2xl font-bold font-mono text-[#171C19] tracking-tight">
+            {voiceUsageData.totalMinutes.toLocaleString()} <span className="text-xs font-normal text-[#737B75]">mins</span>
+          </div>
+          <p className="text-[11px] text-[#737B75] mt-1.5 leading-snug">
+            {voiceUsageData.totalCalls} calls • {formatCost(voiceUsageData.totalVoiceCost)}
+          </p>
+        </div>
+
+        {/* C. Total LLM Usage */}
+        <div className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-xs">
+          <div className="flex items-center justify-between mb-2">
+            <span className="text-[11px] font-semibold text-[#737B75] uppercase tracking-wider">
+              Total LLM Usage
+            </span>
+            <div className="w-7 h-7 rounded-lg bg-[#F5F6F4] flex items-center justify-center text-[#16865D]">
+              <Cpu size={15} />
+            </div>
+          </div>
+          <div className="text-2xl font-bold font-mono text-[#171C19] tracking-tight">
+            {(llmUsageData.totalTokens / 1000000).toFixed(2)}M <span className="text-xs font-normal text-[#737B75]">tokens</span>
+          </div>
+          <p className="text-[11px] text-[#737B75] mt-1.5 leading-snug">
+            {llmUsageData.totalRequests.toLocaleString()} requests • {formatCost(llmUsageData.totalCost)}
+          </p>
+        </div>
+
+        {/* D. WhatsApp Usage */}
+        <div className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-xs">
+          <div className="flex items-center justify-between mb-2">
+            <span className="text-[11px] font-semibold text-[#737B75] uppercase tracking-wider">
+              WhatsApp Usage
+            </span>
+            <div className="w-7 h-7 rounded-lg bg-[#F5F6F4] flex items-center justify-center text-[#20C997]">
+              <MessageSquare size={15} />
+            </div>
+          </div>
+          <div className="text-2xl font-bold font-mono text-[#171C19] tracking-tight">
+            {whatsappUsageData.totalMessages.toLocaleString()} <span className="text-xs font-normal text-[#737B75]">msgs</span>
+          </div>
+          <p className="text-[11px] text-[#737B75] mt-1.5 leading-snug">
+            {whatsappUsageData.sent} sent • {formatCost(whatsappUsageData.totalCost)}
+          </p>
+        </div>
+
+        {/* E. Automation Operations */}
+        <div className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-xs">
+          <div className="flex items-center justify-between mb-2">
+            <span className="text-[11px] font-semibold text-[#737B75] uppercase tracking-wider">
+              Automation Operations
+            </span>
+            <div className="w-7 h-7 rounded-lg bg-[#F5F6F4] flex items-center justify-center text-[#B7791F]">
+              <Zap size={15} />
+            </div>
+          </div>
+          <div className="text-2xl font-bold font-mono text-[#171C19] tracking-tight">
+            {automationUsageData.totalOps.toLocaleString()} <span className="text-xs font-normal text-[#737B75]">ops</span>
+          </div>
+          <p className="text-[11px] text-[#737B75] mt-1.5 leading-snug">
+            Make.com runs • {formatCost(automationUsageData.totalCost)}
+          </p>
+        </div>
       </div>
 
-      {/* Monthly Trend Chart */}
-      <div className="card space-y-4 shadow-xs">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-surface-100">
+      {/* ─── 4. Monthly Operational Cost History Chart ─── */}
+      <div className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-xs space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#EDF0ED]">
           <div>
-            <h3 className="text-base font-semibold text-surface-900">Monthly Expenditure History</h3>
-            <p className="text-xs text-surface-500 mt-0.5">Comparing AI infrastructure vs advertising investments</p>
+            <h3 className="text-sm font-semibold text-[#171C19]">
+              Monthly Operational Cost History
+            </h3>
+            <p className="text-xs text-[#737B75] mt-0.5">
+              Historical breakdown of AI voice, LLMs, telephony, messaging, and automation infrastructure
+            </p>
           </div>
-          <div className="flex items-center gap-4 text-xs">
-            <div className="flex items-center gap-1.5">
-              <span className="w-3 h-3 rounded-sm bg-[#171C19]" />
-              <span className="text-surface-600 font-medium">Total Spend</span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <span className="w-3 h-3 rounded-sm bg-[#087F5B]" />
-              <span className="text-surface-600 font-medium">Ad Campaigns</span>
-            </div>
+
+          {/* Clean Legend */}
+          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs">
+            <span className="flex items-center gap-1.5 text-[#737B75]">
+              <span className="w-2.5 h-2.5 rounded-xs bg-[#4778A8]" /> Voice Telephony
+            </span>
+            <span className="flex items-center gap-1.5 text-[#737B75]">
+              <span className="w-2.5 h-2.5 rounded-xs bg-[#087F5B]" /> AI Voice Agent
+            </span>
+            <span className="flex items-center gap-1.5 text-[#737B75]">
+              <span className="w-2.5 h-2.5 rounded-xs bg-[#16865D]" /> LLM APIs
+            </span>
+            <span className="flex items-center gap-1.5 text-[#737B75]">
+              <span className="w-2.5 h-2.5 rounded-xs bg-[#20C997]" /> WhatsApp
+            </span>
+            <span className="flex items-center gap-1.5 text-[#737B75]">
+              <span className="w-2.5 h-2.5 rounded-xs bg-[#B7791F]" /> Automation
+            </span>
+            <span className="flex items-center gap-1.5 text-[#737B75]">
+              <span className="w-2.5 h-2.5 rounded-xs bg-[#737B75]" /> Software & Hosting
+            </span>
           </div>
         </div>
 
         <div className="h-64 w-full">
           <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={monthlyCostsHistory}>
-              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E8ECE8" />
-              <XAxis dataKey="month" tick={{ fontSize: 12, fill: '#737B75' }} axisLine={false} tickLine={false} />
-              <YAxis tickFormatter={v => `$${v}`} tick={{ fontSize: 12, fill: '#737B75' }} axisLine={false} tickLine={false} />
-              <Tooltip formatter={(value: any) => [`$${value}`, '']} />
-              <Bar dataKey="total" name="Total Spend" fill="#171C19" radius={[4, 4, 0, 0]} />
-              <Bar dataKey="ads" name="Ad Campaigns" fill="#087F5B" radius={[4, 4, 0, 0]} />
+            <BarChart data={monthlyOperationalHistory} margin={{ top: 10, right: 10, bottom: 5, left: 10 }}>
+              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#EDF0ED" />
+              <XAxis dataKey="month" tick={{ fontSize: 11, fill: '#737B75' }} axisLine={false} tickLine={false} />
+              <YAxis
+                tickFormatter={v => `${curr.symbol}${v}`}
+                tick={{ fontSize: 11, fill: '#737B75' }}
+                axisLine={false}
+                tickLine={false}
+              />
+              <Tooltip
+                formatter={(val: any, name: any) => [`${curr.symbol}${Number(val).toFixed(2)}`, name]}
+                contentStyle={{
+                  backgroundColor: '#FFFFFF',
+                  borderColor: '#E8ECE8',
+                  borderRadius: '8px',
+                  boxShadow: '0 4px 12px rgba(23, 28, 25, 0.08)',
+                  fontSize: '12px',
+                }}
+              />
+              <Bar dataKey="voice" name="Voice Telephony" stackId="costs" fill="#4778A8" radius={[0, 0, 0, 0]} />
+              <Bar dataKey="aiVoice" name="AI Voice Agent" stackId="costs" fill="#087F5B" radius={[0, 0, 0, 0]} />
+              <Bar dataKey="llm" name="LLM APIs" stackId="costs" fill="#16865D" radius={[0, 0, 0, 0]} />
+              <Bar dataKey="whatsapp" name="WhatsApp" stackId="costs" fill="#20C997" radius={[0, 0, 0, 0]} />
+              <Bar dataKey="automation" name="Automation" stackId="costs" fill="#B7791F" radius={[0, 0, 0, 0]} />
+              <Bar dataKey="hosting" name="Software & Hosting" stackId="costs" fill="#737B75" radius={[3, 3, 0, 0]} />
             </BarChart>
           </ResponsiveContainer>
         </div>
       </div>
 
-      {/* Two Column Breakdown */}
+      {/* ─── 5. Cost by Category Breakdown ─── */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Pie Breakdown */}
-        <div className="card space-y-4 shadow-xs lg:col-span-1">
-          <h3 className="text-base font-semibold text-surface-900">Cost by Category</h3>
-          <div className="h-60 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie
-                  data={categoryBreakdown}
-                  cx="50%"
-                  cy="50%"
-                  innerRadius={45}
-                  outerRadius={75}
-                  paddingAngle={3}
-                  dataKey="value"
-                  nameKey="name"
-                >
-                  {categoryBreakdown.map((_, i) => (
-                    <Cell key={i} fill={PROVIDER_COLORS[i % PROVIDER_COLORS.length]} />
-                  ))}
-                </Pie>
-                <Tooltip formatter={(val: any) => fmt(Number(val) || 0)} />
-              </PieChart>
-            </ResponsiveContainer>
-          </div>
-          <div className="space-y-1.5 text-xs">
-            {categoryBreakdown.map((cat, i) => (
-              <div key={cat.name} className="flex justify-between items-center py-1 border-b border-surface-100 last:border-0">
-                <div className="flex items-center gap-1.5">
-                  <span
-                    className="w-2.5 h-2.5 rounded-full"
-                    style={{ backgroundColor: PROVIDER_COLORS[i % PROVIDER_COLORS.length] }}
+        {/* Category Share Donut */}
+        <div className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-xs flex flex-col justify-between">
+          <div>
+            <div className="flex items-center justify-between pb-3 border-b border-[#EDF0ED]">
+              <h3 className="text-sm font-semibold text-[#171C19]">Cost by Category</h3>
+              <span className="text-[11px] font-semibold text-[#075C46] bg-[#EAF5EF] px-2 py-0.5 rounded border border-[#087F5B]/20">
+                100% Operational
+              </span>
+            </div>
+            <div className="h-52 w-full my-3">
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart>
+                  <Pie
+                    data={categoryBreakdown}
+                    cx="50%"
+                    cy="50%"
+                    innerRadius={50}
+                    outerRadius={78}
+                    paddingAngle={3}
+                    dataKey="amountUSD"
+                    nameKey="name"
+                  >
+                    {categoryBreakdown.map((entry, index) => (
+                      <Cell key={`cell-${index}`} fill={entry.color} />
+                    ))}
+                  </Pie>
+                  <Tooltip
+                    formatter={(val: any) => formatCost(Number(val) || 0)}
+                    contentStyle={{
+                      backgroundColor: '#FFFFFF',
+                      borderColor: '#E8ECE8',
+                      borderRadius: '8px',
+                      fontSize: '12px',
+                    }}
                   />
-                  <span className="text-surface-700">{cat.name}</span>
-                </div>
-                <span className="font-semibold text-surface-900">{fmt(cat.value)}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* Detailed Line Item Ledger Table */}
-        <div className="card !p-0 overflow-hidden shadow-xs lg:col-span-2">
-          <div className="p-4 border-b border-surface-100 flex items-center justify-between">
-            <div>
-              <h4 className="text-sm font-semibold text-surface-900">Current Billing Invoices & Line Items</h4>
-              <p className="text-xs text-surface-500 mt-0.5">Direct provider ledger entries</p>
+                </PieChart>
+              </ResponsiveContainer>
             </div>
           </div>
 
-          <div className="table-container">
-            <table>
-              <thead>
+          <div className="space-y-1.5 text-xs pt-2 border-t border-[#EDF0ED]">
+            <div className="flex justify-between text-[#737B75] font-medium text-[11px]">
+              <span>Period Total</span>
+              <span className="font-mono text-[#171C19] font-bold">{formatCost(totalOperationalCostUSD)}</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Detailed Category Cards (2 cols) */}
+        <div className="lg:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {categoryBreakdown.map(cat => (
+            <div
+              key={cat.name}
+              className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-xs flex flex-col justify-between hover:border-[#D0D7D0] transition-colors"
+            >
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <div className="flex items-center gap-2">
+                    <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: cat.color }} />
+                    <span className="text-xs font-semibold text-[#171C19]">{cat.name}</span>
+                  </div>
+                  <span className="text-xs font-mono font-bold text-[#171C19]">{cat.amountFormatted}</span>
+                </div>
+                <p className="text-[11px] text-[#737B75] leading-relaxed mb-3">
+                  {cat.description}
+                </p>
+              </div>
+
+              <div>
+                <div className="flex justify-between items-center text-[10px] text-[#737B75] mb-1 font-medium">
+                  <span>Usage: {cat.usageLabel}</span>
+                  <span className="font-mono">{cat.percentage}%</span>
+                </div>
+                <div className="h-1.5 w-full bg-[#F5F6F4] rounded-full overflow-hidden">
+                  <div
+                    className="h-full rounded-full transition-all duration-300"
+                    style={{ width: `${Math.min(100, cat.percentage * 2)}%`, backgroundColor: cat.color }}
+                  />
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* ─── 6, 7, 8. Technical Deep-Dive Usage Sections ─── */}
+      <div className="bg-white rounded-xl border border-[#E8ECE8] shadow-xs overflow-hidden">
+        {/* Navigation Tabs */}
+        <div className="flex border-b border-[#EDF0ED] px-4 pt-3 gap-6 overflow-x-auto bg-[#FAFAFA]">
+          <button
+            onClick={() => setActiveTab('overview')}
+            className={`pb-3 text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors border-b-2 whitespace-nowrap ${
+              activeTab === 'overview'
+                ? 'border-[#087F5B] text-[#087F5B]'
+                : 'border-transparent text-[#737B75] hover:text-[#171C19]'
+            }`}
+          >
+            <Layers size={14} /> Telemetry Overview
+          </button>
+          <button
+            onClick={() => setActiveTab('voice')}
+            className={`pb-3 text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors border-b-2 whitespace-nowrap ${
+              activeTab === 'voice'
+                ? 'border-[#087F5B] text-[#087F5B]'
+                : 'border-transparent text-[#737B75] hover:text-[#171C19]'
+            }`}
+          >
+            <Phone size={14} /> Voice Usage & Telephony Details
+          </button>
+          <button
+            onClick={() => setActiveTab('llm')}
+            className={`pb-3 text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors border-b-2 whitespace-nowrap ${
+              activeTab === 'llm'
+                ? 'border-[#087F5B] text-[#087F5B]'
+                : 'border-transparent text-[#737B75] hover:text-[#171C19]'
+            }`}
+          >
+            <Cpu size={14} /> LLM Token Inferences
+          </button>
+          <button
+            onClick={() => setActiveTab('whatsapp')}
+            className={`pb-3 text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors border-b-2 whitespace-nowrap ${
+              activeTab === 'whatsapp'
+                ? 'border-[#087F5B] text-[#087F5B]'
+                : 'border-transparent text-[#737B75] hover:text-[#171C19]'
+            }`}
+          >
+            <MessageSquare size={14} /> WhatsApp Messaging
+          </button>
+        </div>
+
+        <div className="p-5">
+          {/* TAB: Telemetry Overview */}
+          {activeTab === 'overview' && (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+              <div className="p-4 rounded-xl border border-[#E8ECE8] bg-[#F5F6F4]/50 space-y-2">
+                <div className="flex items-center gap-2 text-[#087F5B] font-semibold">
+                  <Phone size={15} />
+                  <span>Voice Telephony & Speech Synthesis</span>
+                </div>
+                <p className="text-[#737B75] leading-relaxed">
+                  Total of {voiceUsageData.totalMinutes.toLocaleString()} minutes across {voiceUsageData.totalCalls} calls. Carrier network costs ({formatCost(voiceUsageData.telephonyCost)}) and conversational AI agent processing ({formatCost(voiceUsageData.aiVoiceCost)}) are accounted for without double-counting.
+                </p>
+                <div className="pt-2 text-[11px] font-mono text-[#171C19] font-medium flex justify-between border-t border-[#E8ECE8]">
+                  <span>Total Voice Combined:</span>
+                  <span className="font-bold">{formatCost(voiceUsageData.totalVoiceCost)}</span>
+                </div>
+              </div>
+
+              <div className="p-4 rounded-xl border border-[#E8ECE8] bg-[#F5F6F4]/50 space-y-2">
+                <div className="flex items-center gap-2 text-[#16865D] font-semibold">
+                  <Cpu size={15} />
+                  <span>Multi-Model LLM Token Inferences</span>
+                </div>
+                <p className="text-[#737B75] leading-relaxed">
+                  {(llmUsageData.totalTokens / 1000000).toFixed(2)}M tokens consumed across {llmUsageData.totalRequests.toLocaleString()} requests. Models deployed include OpenAI GPT-4o for deep extraction, Google Gemini for calendar intent, and Groq for ultra-low latency routing.
+                </p>
+                <div className="pt-2 text-[11px] font-mono text-[#171C19] font-medium flex justify-between border-t border-[#E8ECE8]">
+                  <span>Total LLM Cost:</span>
+                  <span className="font-bold">{formatCost(llmUsageData.totalCost)}</span>
+                </div>
+              </div>
+
+              <div className="p-4 rounded-xl border border-[#E8ECE8] bg-[#F5F6F4]/50 space-y-2">
+                <div className="flex items-center gap-2 text-[#20C997] font-semibold">
+                  <MessageSquare size={15} />
+                  <span>WhatsApp Business & Automation</span>
+                </div>
+                <p className="text-[#737B75] leading-relaxed">
+                  {whatsappUsageData.totalMessages.toLocaleString()} WhatsApp messages ({formatCost(whatsappUsageData.totalCost)}) combined with {automationUsageData.totalOps.toLocaleString()} Make.com workflow operations ({formatCost(automationUsageData.totalCost)}) running 24/7 client communication.
+                </p>
+                <div className="pt-2 text-[11px] font-mono text-[#171C19] font-medium flex justify-between border-t border-[#E8ECE8]">
+                  <span>Messaging & Automation:</span>
+                  <span className="font-bold">{formatCost(whatsappUsageData.totalCost + automationUsageData.totalCost)}</span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB: Voice Usage Details */}
+          {activeTab === 'voice' && (
+            <div className="space-y-4">
+              <div className="p-4 rounded-xl bg-blue-50/40 border border-blue-100 flex items-start gap-3">
+                <Info size={16} className="text-[#4778A8] flex-shrink-0 mt-0.5" />
+                <p className="text-xs text-[#203a54] leading-relaxed">
+                  <strong>Clear Cost Accounting:</strong> Telephony charges represent carrier network connectivity (Telnyx SIP trunking & phone numbers), while AI Voice Agent charges represent conversational AI processing & speech synthesis (Vapi). Expenses are tracked separately without double-counting.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <div className="p-3 bg-white border border-[#E8ECE8] rounded-xl space-y-1">
+                  <span className="text-[#737B75]">Total Voice Minutes</span>
+                  <div className="text-lg font-bold font-mono text-[#171C19]">
+                    {voiceUsageData.totalMinutes.toLocaleString()} min
+                  </div>
+                </div>
+                <div className="p-3 bg-white border border-[#E8ECE8] rounded-xl space-y-1">
+                  <span className="text-[#737B75]">Inbound / Outbound</span>
+                  <div className="text-lg font-bold font-mono text-[#171C19]">
+                    {voiceUsageData.inboundMinutes} / {voiceUsageData.outboundMinutes} min
+                  </div>
+                </div>
+                <div className="p-3 bg-white border border-[#E8ECE8] rounded-xl space-y-1">
+                  <span className="text-[#737B75]">Total Phone Calls</span>
+                  <div className="text-lg font-bold font-mono text-[#171C19]">
+                    {voiceUsageData.totalCalls} calls
+                  </div>
+                </div>
+                <div className="p-3 bg-white border border-[#E8ECE8] rounded-xl space-y-1">
+                  <span className="text-[#737B75]">Avg Call Duration</span>
+                  <div className="text-lg font-bold font-mono text-[#171C19]">
+                    {Math.floor(voiceUsageData.avgCallDurationSec / 60)}m {voiceUsageData.avgCallDurationSec % 60}s
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
+                <div className="p-4 border border-[#E8ECE8] rounded-xl bg-[#FAFAFA] space-y-2">
+                  <div className="flex justify-between items-center text-xs">
+                    <span className="font-semibold text-[#171C19]">1. Carrier Telephony (Telnyx)</span>
+                    <span className="font-mono font-bold text-[#087F5B]">{formatCost(voiceUsageData.telephonyCost)}</span>
+                  </div>
+                  <p className="text-[11px] text-[#737B75]">
+                    Covers dedicated business phone line rental, SIP trunk connection, and telecom carrier per-minute origination/termination rates.
+                  </p>
+                </div>
+                <div className="p-4 border border-[#E8ECE8] rounded-xl bg-[#FAFAFA] space-y-2">
+                  <div className="flex justify-between items-center text-xs">
+                    <span className="font-semibold text-[#171C19]">2. AI Voice Agent Platform (Vapi)</span>
+                    <span className="font-mono font-bold text-[#087F5B]">{formatCost(voiceUsageData.aiVoiceCost)}</span>
+                  </div>
+                  <p className="text-[11px] text-[#737B75]">
+                    Covers conversational voice turn-taking latency, real-time speech-to-text transcriptions, and natural neural voice generation.
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB: LLM Usage Details */}
+          {activeTab === 'llm' && (
+            <div className="space-y-4">
+              <div className="flex justify-between items-center text-xs text-[#737B75]">
+                <span>Multi-provider model consumption breakdown (Illustrative operational telemetry)</span>
+                <span className="font-mono font-bold text-[#171C19]">
+                  Total: {formatCost(llmUsageData.totalCost)} ({((llmUsageData.totalTokens) / 1000000).toFixed(2)}M Tokens)
+                </span>
+              </div>
+
+              <div className="overflow-x-auto border border-[#E8ECE8] rounded-xl">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-[#FAFAFA] border-b border-[#E8ECE8] text-[#737B75] uppercase text-[10px] tracking-wider">
+                    <tr>
+                      <th className="py-2.5 px-4 font-semibold">Provider</th>
+                      <th className="py-2.5 px-4 font-semibold">Model Name</th>
+                      <th className="py-2.5 px-4 font-semibold text-right">Requests</th>
+                      <th className="py-2.5 px-4 font-semibold text-right">Input Tokens</th>
+                      <th className="py-2.5 px-4 font-semibold text-right">Output Tokens</th>
+                      <th className="py-2.5 px-4 font-semibold text-right">Total Tokens</th>
+                      <th className="py-2.5 px-4 font-semibold text-right">Recorded Cost</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#EDF0ED]">
+                    {llmUsageData.models.map(row => (
+                      <tr key={row.model} className="hover:bg-[#F5F6F4]/50 transition-colors">
+                        <td className="py-2.5 px-4 font-semibold text-[#171C19]">{row.provider}</td>
+                        <td className="py-2.5 px-4 font-mono text-[#087F5B] font-medium">{row.model}</td>
+                        <td className="py-2.5 px-4 font-mono text-right text-[#737B75]">{row.requests.toLocaleString()}</td>
+                        <td className="py-2.5 px-4 font-mono text-right text-[#737B75]">{row.inputTokens.toLocaleString()}</td>
+                        <td className="py-2.5 px-4 font-mono text-right text-[#737B75]">{row.outputTokens.toLocaleString()}</td>
+                        <td className="py-2.5 px-4 font-mono text-right font-semibold text-[#171C19]">{row.totalTokens.toLocaleString()}</td>
+                        <td className="py-2.5 px-4 font-mono text-right font-bold text-[#171C19]">{formatCost(row.cost)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* TAB: WhatsApp Usage Details */}
+          {activeTab === 'whatsapp' && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <div className="p-3 bg-white border border-[#E8ECE8] rounded-xl space-y-1">
+                  <span className="text-[#737B75]">Total Messages</span>
+                  <div className="text-lg font-bold font-mono text-[#171C19]">
+                    {whatsappUsageData.totalMessages.toLocaleString()}
+                  </div>
+                </div>
+                <div className="p-3 bg-white border border-[#E8ECE8] rounded-xl space-y-1">
+                  <span className="text-[#737B75]">Sent Outbound</span>
+                  <div className="text-lg font-bold font-mono text-[#087F5B]">
+                    {whatsappUsageData.sent.toLocaleString()}
+                  </div>
+                </div>
+                <div className="p-3 bg-white border border-[#E8ECE8] rounded-xl space-y-1">
+                  <span className="text-[#737B75]">Received Inbound</span>
+                  <div className="text-lg font-bold font-mono text-[#4778A8]">
+                    {whatsappUsageData.received.toLocaleString()}
+                  </div>
+                </div>
+                <div className="p-3 bg-white border border-[#E8ECE8] rounded-xl space-y-1">
+                  <span className="text-[#737B75]">API Cost Recorded</span>
+                  <div className="text-lg font-bold font-mono text-[#171C19]">
+                    {formatCost(whatsappUsageData.totalCost)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-4 bg-[#FAFAFA] border border-[#E8ECE8] rounded-xl text-xs space-y-2">
+                <span className="font-semibold text-[#171C19] block">Conversation Category Breakdown:</span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[11px] text-[#737B75]">
+                  <div className="p-2.5 bg-white border border-[#E8ECE8] rounded-lg">
+                    <div className="flex justify-between font-medium text-[#171C19]">
+                      <span>Marketing / Outbound Templates:</span>
+                      <span className="font-mono">{whatsappUsageData.templatesSent} messages</span>
+                    </div>
+                    <p className="text-[10px] text-[#9AA19B] mt-0.5">Appointment confirmations & automated follow-ups</p>
+                  </div>
+                  <div className="p-2.5 bg-white border border-[#E8ECE8] rounded-lg">
+                    <div className="flex justify-between font-medium text-[#171C19]">
+                      <span>User-Initiated Service Sessions:</span>
+                      <span className="font-mono">{whatsappUsageData.serviceConversations} sessions</span>
+                    </div>
+                    <p className="text-[10px] text-[#9AA19B] mt-0.5">Direct patient inquiries within 24h customer window</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* ─── 9. Infrastructure Billing & Usage Records Ledger ─── */}
+      <div className="bg-white rounded-xl border border-[#E8ECE8] shadow-xs overflow-hidden">
+        {/* Table Title & Search/Filter Controls */}
+        <div className="p-4 border-b border-[#EDF0ED] space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <div>
+              <h4 className="text-sm font-semibold text-[#171C19]">
+                Infrastructure Billing & Usage Records
+              </h4>
+              <p className="text-xs text-[#737B75] mt-0.5">
+                Itemized invoice records and operational service consumption
+              </p>
+            </div>
+            <span className="text-xs font-mono text-[#737B75] bg-[#F5F6F4] px-2.5 py-1 rounded-md border border-[#E8ECE8]">
+              {filteredLedger.length} of {periodCosts.length} line items
+            </span>
+          </div>
+
+          {/* Filtering Bar */}
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 pt-1">
+            {/* Search Input */}
+            <div className="sm:col-span-4 relative">
+              <Search size={14} className="absolute left-3 top-2.5 text-[#9AA19B]" />
+              <input
+                type="text"
+                placeholder="Search provider, model, description..."
+                value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
+                className="w-full text-xs bg-[#F5F6F4] border border-[#E8ECE8] rounded-lg pl-8 pr-3 py-1.5 text-[#171C19] placeholder-[#9AA19B] focus:bg-white focus:outline-none focus:border-[#087F5B] transition-colors"
+              />
+            </div>
+
+            {/* Provider Filter */}
+            <div className="sm:col-span-3">
+              <select
+                value={providerFilter}
+                onChange={e => setProviderFilter(e.target.value)}
+                className="w-full text-xs font-medium text-[#171C19] bg-[#F5F6F4] border border-[#E8ECE8] rounded-lg px-2.5 py-1.5 cursor-pointer focus:bg-white focus:outline-none focus:border-[#087F5B] transition-colors"
+              >
+                <option value="all">All Providers ({uniqueProviders.length})</option>
+                {uniqueProviders.map(p => (
+                  <option key={p} value={p}>{p}</option>
+                ))}
+              </select>
+            </div>
+
+            {/* Category Filter */}
+            <div className="sm:col-span-3">
+              <select
+                value={categoryFilter}
+                onChange={e => setCategoryFilter(e.target.value)}
+                className="w-full text-xs font-medium text-[#171C19] bg-[#F5F6F4] border border-[#E8ECE8] rounded-lg px-2.5 py-1.5 cursor-pointer focus:bg-white focus:outline-none focus:border-[#087F5B] transition-colors"
+              >
+                <option value="all">All Categories</option>
+                <option value="Voice & Telephony">Voice & Telephony</option>
+                <option value="AI Voice Agent">AI Voice Agent</option>
+                <option value="LLM APIs">LLM APIs</option>
+                <option value="WhatsApp">WhatsApp</option>
+                <option value="Automation">Automation</option>
+                <option value="Software & Hosting">Software & Hosting</option>
+              </select>
+            </div>
+
+            {/* Sort Order */}
+            <div className="sm:col-span-2">
+              <select
+                value={sortBy}
+                onChange={e => setSortBy(e.target.value as any)}
+                className="w-full text-xs font-medium text-[#171C19] bg-[#F5F6F4] border border-[#E8ECE8] rounded-lg px-2 py-1.5 cursor-pointer focus:bg-white focus:outline-none focus:border-[#087F5B] transition-colors"
+              >
+                <option value="date_desc">Newest Date</option>
+                <option value="date_asc">Oldest Date</option>
+                <option value="amount_desc">Highest Cost</option>
+                <option value="amount_asc">Lowest Cost</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        {/* Ledger Table */}
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-[#FAFAFA] border-b border-[#EDF0ED] text-[#737B75] uppercase text-[10px] tracking-wider font-semibold">
+              <tr>
+                <th className="py-3 px-4">Provider</th>
+                <th className="py-3 px-4">Category</th>
+                <th className="py-3 px-4">Description</th>
+                <th className="py-3 px-4">Usage Recorded</th>
+                <th className="py-3 px-4">Date</th>
+                <th className="py-3 px-4 text-right">Amount ({selectedCurrency})</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#EDF0ED]">
+              {filteredLedger.length === 0 ? (
                 <tr>
-                  <th>Provider</th>
-                  <th>Category</th>
-                  <th>Description</th>
-                  <th>Date</th>
-                  <th className="text-right">Amount</th>
+                  <td colSpan={6} className="py-12 text-center text-[#737B75]">
+                    <div className="flex flex-col items-center justify-center space-y-2">
+                      <Search size={24} className="text-[#9AA19B]" />
+                      <p className="font-medium text-xs text-[#171C19]">No operational records match your filters</p>
+                      <button
+                        onClick={() => {
+                          setSearchQuery('');
+                          setProviderFilter('all');
+                          setCategoryFilter('all');
+                        }}
+                        className="text-xs text-[#087F5B] hover:underline font-semibold cursor-pointer"
+                      >
+                        Reset Search & Filters
+                      </button>
+                    </div>
+                  </td>
                 </tr>
-              </thead>
-              <tbody>
-                {filteredCosts.map(item => (
-                  <tr key={item.id}>
-                    <td>
-                      <span className="font-semibold text-surface-900 text-xs">{item.provider}</span>
+              ) : (
+                filteredLedger.map(item => (
+                  <tr key={item.id} className="hover:bg-[#F5F6F4]/60 transition-colors">
+                    {/* Provider */}
+                    <td className="py-3 px-4">
+                      <span className="font-semibold text-[#171C19] text-xs block">
+                        {item.provider}
+                      </span>
+                      {item.modelName && (
+                        <span className="text-[10px] text-[#087F5B] font-mono block">
+                          {item.modelName}
+                        </span>
+                      )}
                     </td>
-                    <td>
-                      <span className="text-xs text-surface-600 bg-surface-100 px-2 py-0.5 rounded-md">
+
+                    {/* Category */}
+                    <td className="py-3 px-4">
+                      <span
+                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-medium"
+                        style={{
+                          backgroundColor: `${CATEGORY_COLORS[item.category] || '#737B75'}15`,
+                          color: CATEGORY_COLORS[item.category] || '#737B75',
+                        }}
+                      >
+                        <span
+                          className="w-1.5 h-1.5 rounded-full"
+                          style={{ backgroundColor: CATEGORY_COLORS[item.category] || '#737B75' }}
+                        />
                         {item.category}
                       </span>
                     </td>
-                    <td>
-                      <span className="text-xs text-surface-600">{item.description}</span>
+
+                    {/* Description */}
+                    <td className="py-3 px-4 text-[#737B75] max-w-xs">
+                      <span className="line-clamp-1 text-xs">{item.description}</span>
                     </td>
-                    <td>
-                      <span className="text-xs text-surface-400">{item.date}</span>
+
+                    {/* Usage */}
+                    <td className="py-3 px-4 font-mono text-xs text-[#171C19]">
+                      {item.usageQuantity ? (
+                        <span>
+                          {item.usageQuantity.toLocaleString()} <span className="text-[#737B75] text-[11px]">{item.usageUnit || ''}</span>
+                        </span>
+                      ) : (
+                        <span className="text-[#9AA19B]">—</span>
+                      )}
                     </td>
-                    <td className="text-right font-mono font-semibold text-surface-900 text-xs">
-                      {fmt(item.amount)}
+
+                    {/* Date */}
+                    <td className="py-3 px-4 text-[#737B75] text-xs font-mono">
+                      {item.date}
+                    </td>
+
+                    {/* Amount */}
+                    <td className="py-3 px-4 text-right font-mono font-bold text-[#171C19] text-xs">
+                      {formatCost(item.amount)}
                     </td>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                ))
+              )}
+            </tbody>
+          </table>
         </div>
+
+        {/* Ledger Footer Total */}
+        {filteredLedger.length > 0 && (
+          <div className="p-3 bg-[#FAFAFA] border-t border-[#EDF0ED] flex items-center justify-between text-xs px-4">
+            <span className="text-[#737B75]">
+              Showing {filteredLedger.length} operational line items
+            </span>
+            <div className="flex items-center gap-2">
+              <span className="text-[#737B75] font-medium">Filtered Total:</span>
+              <span className="font-mono font-bold text-[#171C19] text-sm">
+                {formatCost(filteredLedger.reduce((sum, c) => sum + c.amount, 0))}
+              </span>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

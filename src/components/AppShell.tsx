@@ -6,6 +6,7 @@ import {
   Phone, Megaphone, Zap, BarChart3, DollarSign, Settings,
   Menu, X, LogOut, ChevronLeft, ShieldCheck,
 } from 'lucide-react';
+import BusinessLogo from './BusinessLogo';
 
 const navItems = [
   { path: '/', icon: LayoutDashboard, label: 'Dashboard' },
@@ -42,18 +43,22 @@ export default function AppShell() {
         <div className={`flex items-center h-16 px-4 border-b border-[#EDF0ED] ${sidebarOpen ? 'justify-between' : 'justify-center'}`}>
           {sidebarOpen ? (
             <>
-              <div className="flex items-center gap-3">
-                <div className="w-8 h-8 rounded-lg bg-[#087F5B] flex items-center justify-center flex-shrink-0 shadow-[0_1px_3px_rgba(8,127,91,0.3)]">
-                  <span className="text-sm font-bold text-white tracking-wide">O</span>
-                </div>
-                <div>
-                  <span className="text-sm font-semibold text-[#171C19] tracking-tight block">Olioceta CRM</span>
-                  <span className="text-[10px] text-[#737B75] block truncate max-w-[120px]">{state.settings.businessName}</span>
+              <div className="flex items-center gap-3 min-w-0 pr-2">
+                <BusinessLogo
+                  logoUrl={state.settings.logoUrl}
+                  businessName={state.settings.businessName}
+                  size="sm"
+                />
+                <div className="min-w-0">
+                  <span className="text-sm font-semibold text-[#171C19] tracking-tight block truncate" title={state.settings.businessName}>
+                    {state.settings.businessName}
+                  </span>
+                  <span className="text-[10px] text-[#737B75] block uppercase tracking-wider font-medium">Operations</span>
                 </div>
               </div>
               <button
                 onClick={() => setSidebarOpen(false)}
-                className="p-1.5 rounded-lg hover:bg-[#F5F6F4] text-[#737B75] hover:text-[#171C19] transition-colors cursor-pointer"
+                className="p-1.5 rounded-lg hover:bg-[#F5F6F4] text-[#737B75] hover:text-[#171C19] transition-colors cursor-pointer flex-shrink-0"
                 title="Collapse Sidebar"
               >
                 <ChevronLeft size={16} />
@@ -62,10 +67,14 @@ export default function AppShell() {
           ) : (
             <button
               onClick={() => setSidebarOpen(true)}
-              className="p-1.5 rounded-lg hover:bg-[#F5F6F4] text-[#737B75] hover:text-[#171C19] transition-colors cursor-pointer"
-              title="Expand Sidebar"
+              className="p-1 rounded-lg hover:bg-[#F5F6F4] text-[#737B75] hover:text-[#171C19] transition-colors cursor-pointer"
+              title={`Expand Sidebar — ${state.settings.businessName}`}
             >
-              <Menu size={18} />
+              <BusinessLogo
+                logoUrl={state.settings.logoUrl}
+                businessName={state.settings.businessName}
+                size="sm"
+              />
             </button>
           )}
         </div>
@@ -115,13 +124,20 @@ export default function AppShell() {
           <div className="absolute inset-0 bg-black/30 backdrop-blur-xs" />
           <aside className="absolute left-0 top-0 bottom-0 w-72 bg-white shadow-xl border-r border-[#E8ECE8]" onClick={e => e.stopPropagation()}>
             <div className="flex items-center justify-between h-16 px-4 border-b border-[#EDF0ED]">
-              <div className="flex items-center gap-3">
-                <div className="w-8 h-8 rounded-lg bg-[#087F5B] flex items-center justify-center">
-                  <span className="text-sm font-bold text-white">O</span>
+              <div className="flex items-center gap-3 min-w-0 pr-2">
+                <BusinessLogo
+                  logoUrl={state.settings.logoUrl}
+                  businessName={state.settings.businessName}
+                  size="sm"
+                />
+                <div className="min-w-0">
+                  <span className="text-sm font-semibold text-[#171C19] truncate block" title={state.settings.businessName}>
+                    {state.settings.businessName}
+                  </span>
+                  <span className="text-[10px] text-[#737B75] block uppercase tracking-wider font-medium">Operations</span>
                 </div>
-                <span className="text-sm font-semibold text-[#171C19]">Olioceta CRM</span>
               </div>
-              <button onClick={() => setMobileMenuOpen(false)} className="p-1.5 rounded-lg hover:bg-[#F5F6F4] text-[#737B75] cursor-pointer">
+              <button onClick={() => setMobileMenuOpen(false)} className="p-1.5 rounded-lg hover:bg-[#F5F6F4] text-[#737B75] cursor-pointer flex-shrink-0">
                 <X size={18} />
               </button>
             </div>
@@ -180,8 +196,8 @@ export default function AppShell() {
         </header>
 
         {/* Page Container */}
-        <main className="flex-1 overflow-y-auto">
-          <div className="p-4 lg:p-6 max-w-[1400px] mx-auto">
+        <main className={`flex-1 ${location.pathname.startsWith('/pipeline') ? 'overflow-hidden flex flex-col' : 'overflow-y-auto'}`}>
+          <div className={`${location.pathname.startsWith('/pipeline') ? 'flex-1 flex flex-col min-h-0 p-4 lg:p-6 pb-2 lg:pb-3 w-full max-w-none' : 'p-4 lg:p-6 max-w-[1400px] mx-auto'}`}>
             <Outlet />
           </div>
         </main>
