@@ -61,8 +61,8 @@ export default function Meetings() {
     }
   }, [statusParam, viewParam]);
 
-  // Selected date anchor (anchor to Nov 11, 2026 for demo availability)
-  const [currentDate, setCurrentDate] = useState<Date>(new Date(2026, 10, 11));
+  // Selected date anchor
+  const [currentDate, setCurrentDate] = useState<Date>(new Date());
 
   // Modals
   const [selectedApt, setSelectedApt] = useState<Appointment | null>(null);
@@ -189,7 +189,7 @@ export default function Meetings() {
   };
 
   const handleToday = () => {
-    setCurrentDate(new Date(2026, 10, 11)); // Demo today
+    setCurrentDate(new Date());
   };
 
   // Open modal with prefilled slot

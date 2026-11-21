@@ -134,3 +134,14 @@ dist
 .yarn/build-state.yml
 .yarn/install-state.gz
 .pnp.*
+
+# Additional secret protection
+.env*
+!.env.example
+!.env.sample
+*.pem
+*.key
+*.p12
+*.pfx
+id_ed25519
+id_rsa

@@ -53,7 +53,7 @@ const initialState: CRMState = {
   deals: demo.deals,
   calls: demo.calls,
   conversations: demo.conversations,
-  campaigns: demo.campaigns,
+  campaigns: [],
   automations: demo.automations,
   costs: demo.costs,
   activities: demo.activities,
@@ -98,8 +98,8 @@ function crmReducer(state: CRMState, action: CRMAction): CRMState {
       };
 
     case 'LOGIN':
-      // Local fallback check if backend is unreachable
-      if (action.pin === state.settings.pin || action.pin === '123456') {
+      // Local fallback check only if backend is unreachable and matches custom PIN
+      if (state.settings.pin && action.pin === state.settings.pin) {
         return { ...state, isAuthenticated: true, error: null };
       }
       return { ...state, error: 'Invalid PIN' };
@@ -362,7 +362,7 @@ export function CRMProvider({ children }: { children: ReactNode }) {
         api.getDeals().catch(() => demo.deals),
         api.getCalls().catch(() => demo.calls),
         api.getAutomations().catch(() => demo.automations),
-        api.getCampaigns().catch(() => demo.campaigns),
+        api.getCampaigns().catch(() => []),
         api.getCosts().catch(() => demo.costs),
         api.getActivities().catch(() => demo.activities),
         api.getSettings().catch(() => demo.settings),
@@ -427,9 +427,14 @@ export function CRMProvider({ children }: { children: ReactNode }) {
         return true;
       }
       return false;
-    } catch {
-      // Fallback to local check
-      if (pin === state.settings.pin || pin === '123456') {
+    } catch (err: any) {
+      // If the backend actively rejected the PIN, do not bypass with fallback
+      const msg = (err?.message || '').toLowerCase();
+      if (msg.includes('401') || msg.includes('incorrect') || msg.includes('invalid') || msg.includes('pin')) {
+        return false;
+      }
+      // Offline fallback only when backend is unreachable AND pin matches current settings
+      if (state.settings.pin && pin === state.settings.pin) {
         rawDispatch({ type: 'LOGIN_SUCCESS' });
         await loadRemoteData();
         return true;

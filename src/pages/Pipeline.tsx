@@ -334,9 +334,6 @@ export default function Pipeline() {
             <span className="text-xs text-[#737B75] bg-white border border-[#CCD3CC] px-3 py-1.5 rounded-lg shadow-xs font-medium">
               {state.leads.length} Total Unique Leads
             </span>
-            <span className="text-xs text-[#737B75] bg-white border border-[#CCD3CC] px-3 py-1.5 rounded-lg shadow-xs font-medium">
-              Demo Environment
-            </span>
           </div>
         </div>
 

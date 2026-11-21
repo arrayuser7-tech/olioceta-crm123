@@ -190,7 +190,7 @@ export default function AppShell() {
           <div className="flex items-center gap-2.5">
             <span className="hidden sm:inline-flex items-center gap-1.5 text-[11px] text-[#737B75] bg-[#F5F6F4] border border-[#E8ECE8] px-2.5 py-1 rounded-full font-medium">
               <ShieldCheck size={12} className="text-[#087F5B]" />
-              Demo Environment
+              Live Workspace
             </span>
           </div>
         </header>

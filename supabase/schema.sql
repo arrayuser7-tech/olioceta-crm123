@@ -39,6 +39,8 @@ CREATE TABLE IF NOT EXISTS business_settings (
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+
+
 -- 2. Transactional Outbox Table for Make.com Integration
 CREATE TYPE outbox_status AS ENUM ('pending', 'processing', 'delivered', 'retry_pending', 'dead_letter');
 
@@ -61,6 +63,8 @@ CREATE TABLE IF NOT EXISTS webhook_outbox (
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+
 
 CREATE INDEX IF NOT EXISTS idx_outbox_queue ON webhook_outbox (status, next_retry_at, lease_expires_at)
 WHERE status IN ('pending', 'processing', 'retry_pending');
@@ -123,6 +127,8 @@ CREATE TABLE IF NOT EXISTS leads (
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+
+
 CREATE INDEX IF NOT EXISTS idx_leads_pipeline_stage ON leads(pipeline_stage) WHERE is_deleted = FALSE;
 CREATE INDEX IF NOT EXISTS idx_leads_status ON leads(status) WHERE is_deleted = FALSE;
 CREATE INDEX IF NOT EXISTS idx_leads_source ON leads(source) WHERE is_deleted = FALSE;
@@ -155,6 +161,8 @@ CREATE TABLE IF NOT EXISTS appointments (
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+
+
 CREATE INDEX IF NOT EXISTS idx_appointments_date ON appointments(date) WHERE is_deleted = FALSE;
 CREATE INDEX IF NOT EXISTS idx_appointments_status ON appointments(status) WHERE is_deleted = FALSE;
 CREATE INDEX IF NOT EXISTS idx_appointments_lead ON appointments(lead_id) WHERE is_deleted = FALSE;
@@ -178,6 +186,8 @@ CREATE TABLE IF NOT EXISTS deals (
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+
 
 CREATE INDEX IF NOT EXISTS idx_deals_status ON deals(status) WHERE is_deleted = FALSE;
 CREATE INDEX IF NOT EXISTS idx_deals_lead ON deals(lead_id) WHERE is_deleted = FALSE;
@@ -251,6 +261,8 @@ CREATE TABLE IF NOT EXISTS campaigns (
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+
+
 CREATE TABLE IF NOT EXISTS campaign_customers (
   id TEXT PRIMARY KEY DEFAULT ('cc-' || replace(gen_random_uuid()::text, '-', '')),
   campaign_id TEXT REFERENCES campaigns(id) ON DELETE CASCADE,
@@ -278,6 +290,8 @@ CREATE TABLE IF NOT EXISTS automations (
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+
 
 CREATE TABLE IF NOT EXISTS automation_executions (
   id TEXT PRIMARY KEY DEFAULT ('exec-' || replace(gen_random_uuid()::text, '-', '')),

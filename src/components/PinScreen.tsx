@@ -118,13 +118,9 @@ export default function PinScreen() {
           )}
 
           <p className="text-xs text-surface-400">
-            Demo PIN: <span className="font-mono font-medium text-surface-600">123456</span>
+            Secure Business Management Access
           </p>
         </div>
-
-        <p className="text-xs text-surface-400 mt-6">
-          Sample data for demonstration purposes only
-        </p>
       </div>
 
       <style>{`

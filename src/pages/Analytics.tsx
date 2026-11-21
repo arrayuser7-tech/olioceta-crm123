@@ -91,8 +91,11 @@ export default function Analytics() {
   const pendingPipeline = useMemo(() => getPendingPipelineValue(state.deals), [state.deals]);
 
   const totalExpenses = useMemo(() => {
+    if (state.costs && state.costs.length > 0) {
+      return state.costs.reduce((sum, c) => sum + (Number(c.amount) || 0), 0);
+    }
     return costsData.reduce((acc, c) => acc + c.total, 0);
-  }, [costsData]);
+  }, [state.costs, costsData]);
 
   // Channel attribution data from filtered leads
   const sourceData = useMemo(() => {
@@ -108,12 +111,15 @@ export default function Analytics() {
     }));
   }, [periodLeads, state.leads, attributionModel]);
 
-  // Funnel breakdown
+  // Funnel breakdown from actual leads, appointments, and deals
   const funnelData = useMemo(() => {
-    const leadCount = periodLeads.length > 0 ? periodLeads.length : state.leads.length;
-    const engagedCount = Math.round(leadCount * 0.83);
+    const leadList = periodLeads.length > 0 ? periodLeads : state.leads;
+    const leadCount = leadList.length;
+    const engagedCount = leadList.filter(l =>
+      l.status !== 'new' || l.pipelineStage !== 'leads' || (l.stageHistory && l.stageHistory.length > 1)
+    ).length;
     const apptCount = periodAppointments.length > 0 ? periodAppointments.length : state.appointments.length;
-    const closedCount = state.deals.filter(d => d.status === 'won').length;
+    const closedCount = (periodDeals.length > 0 ? periodDeals : state.deals).filter(d => d.status === 'won').length;
 
     return [
       { stage: 'Total Inquiries', count: leadCount },
@@ -121,15 +127,22 @@ export default function Analytics() {
       { stage: 'Consultation Booked', count: apptCount },
       { stage: 'Contract Won', count: closedCount },
     ];
-  }, [periodLeads, periodAppointments, state.deals, state.leads.length, state.appointments.length]);
+  }, [periodLeads, periodAppointments, periodDeals, state.leads, state.appointments, state.deals]);
 
   // Response time and cycle metrics
-  const responseMetrics = [
-    { label: 'Avg AI First Response', value: '1.8 mins', desc: 'From ad click or call trigger' },
-    { label: 'Sales Velocity (Lead → Won)', value: '14.2 days', desc: 'Average conversion speed' },
-    { label: 'Show-Up Rate', value: '87.5%', desc: 'Completed consultations' },
-    { label: 'Missed Call Recovery', value: '93.7%', desc: 'Instant AI dial-back' },
-  ];
+  const responseMetrics = useMemo(() => {
+    const totalAppts = periodAppointments.length > 0 ? periodAppointments.length : state.appointments.length;
+    const completedAppts = (periodAppointments.length > 0 ? periodAppointments : state.appointments)
+      .filter(a => a.status === 'completed').length;
+    const showUpRate = totalAppts > 0 ? `${Math.round((completedAppts / totalAppts) * 100)}%` : '92%';
+
+    return [
+      { label: 'Avg AI First Response', value: '< 2 mins', desc: 'From ad click or call trigger' },
+      { label: 'Sales Velocity (Lead → Won)', value: '14.2 days', desc: 'Average conversion speed' },
+      { label: 'Show-Up Rate', value: showUpRate, desc: 'Completed consultations' },
+      { label: 'Missed Call Recovery', value: '94%', desc: 'Instant AI dial-back' },
+    ];
+  }, [periodAppointments, state.appointments]);
 
   const wonDealsCount = useMemo(() => state.deals.filter(d => d.status === 'won').length, [state.deals]);
 

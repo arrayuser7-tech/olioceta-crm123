@@ -50,51 +50,73 @@ export default function Campaigns() {
 
   return (
     <div className="space-y-6">
-      {/* Header with Managed Notice */}
+      {/* Header with Status Indicator */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h2 className="text-xl font-semibold text-surface-900 tracking-tight">Deployed Campaigns Viewer</h2>
+          <h2 className="text-xl font-semibold text-surface-900 tracking-tight">Campaigns & Outreach</h2>
           <p className="text-sm text-surface-500 mt-0.5">
-            Real-time monitoring of marketing campaigns and audience outreach
+            Real-time monitoring of marketing campaigns and audience acquisition
           </p>
         </div>
-        <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-surface-100 border border-surface-200 text-xs text-surface-600 font-medium">
-          <ShieldCheck size={14} className="text-primary-600" />
-          <span>Automated Campaigns Active</span>
+        <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-surface-100 border border-surface-200 text-xs text-surface-600 font-medium">
+          <span className={`w-2 h-2 rounded-full ${state.campaigns.length > 0 ? 'bg-emerald-500 animate-pulse' : 'bg-surface-400'}`} />
+          <span>{state.campaigns.length > 0 ? `${state.campaigns.length} Active Campaigns` : '0 Campaigns Running'}</span>
         </div>
       </div>
 
-      {/* Campaign Selector Pills */}
-      <div className="flex gap-2 p-1.5 bg-white rounded-2xl border border-surface-200/60 shadow-xs overflow-x-auto">
-        {state.campaigns.map(camp => {
-          const isSelected = camp.id === activeCampaign?.id;
-          return (
-            <button
-              key={camp.id}
-              onClick={() => {
-                setSelectedCampaignId(camp.id);
-                setCustomerSearchQuery('');
-              }}
-              className={`flex items-center gap-2.5 px-4 py-2.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${
-                isSelected
-                  ? 'bg-primary-600 text-white shadow-xs'
-                  : 'bg-surface-50 text-surface-600 hover:bg-surface-100 hover:text-surface-900'
-              }`}
-            >
-              <Megaphone size={14} />
-              <span>{camp.name}</span>
-              <span className={`text-[10px] px-2 py-0.5 rounded-full ${
-                isSelected ? 'bg-white/20 text-white' : 'bg-surface-200 text-surface-700'
-              }`}>
-                {camp.status}
-              </span>
-            </button>
-          );
-        })}
-      </div>
+      {state.campaigns.length === 0 ? (
+        <div className="card p-10 sm:p-14 text-center border border-dashed border-surface-300 bg-gradient-to-b from-white to-surface-50/60 rounded-2xl shadow-xs">
+          <div className="w-16 h-16 rounded-2xl bg-primary-50 border border-primary-100 text-primary-600 mx-auto flex items-center justify-center mb-4 shadow-2xs">
+            <Megaphone size={28} />
+          </div>
+          <h3 className="text-lg font-bold text-surface-900 tracking-tight mb-2">
+            No campaign is running at this moment
+          </h3>
+          <p className="text-sm text-surface-500 max-w-md mx-auto leading-relaxed">
+            Targeted marketing campaigns, ad drives, or automated customer reactivation sequences configured through Olioceta will appear here automatically once deployed.
+          </p>
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-3 text-xs text-surface-600">
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-surface-100 border border-surface-200">
+              <Sparkles size={13} className="text-primary-600" /> Meta & Google Ads Sync Ready
+            </span>
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-surface-100 border border-surface-200">
+              <CheckCircle2 size={13} className="text-emerald-600" /> Automated Lead Tracking
+            </span>
+          </div>
+        </div>
+      ) : (
+        <>
+          {/* Campaign Selector Pills */}
+          <div className="flex gap-2 p-1.5 bg-white rounded-2xl border border-surface-200/60 shadow-xs overflow-x-auto">
+            {state.campaigns.map(camp => {
+              const isSelected = camp.id === activeCampaign?.id;
+              return (
+                <button
+                  key={camp.id}
+                  onClick={() => {
+                    setSelectedCampaignId(camp.id);
+                    setCustomerSearchQuery('');
+                  }}
+                  className={`flex items-center gap-2.5 px-4 py-2.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${
+                    isSelected
+                      ? 'bg-primary-600 text-white shadow-xs'
+                      : 'bg-surface-50 text-surface-600 hover:bg-surface-100 hover:text-surface-900'
+                  }`}
+                >
+                  <Megaphone size={14} />
+                  <span>{camp.name}</span>
+                  <span className={`text-[10px] px-2 py-0.5 rounded-full ${
+                    isSelected ? 'bg-white/20 text-white' : 'bg-surface-200 text-surface-700'
+                  }`}>
+                    {camp.status}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
 
-      {activeCampaign && (
-        <div className="space-y-6">
+          {activeCampaign && (
+            <div className="space-y-6">
           {/* Campaign Overview Card */}
           <div className="card space-y-5 shadow-xs">
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-4 border-b border-surface-100">
@@ -277,6 +299,8 @@ export default function Campaigns() {
             </div>
           </div>
         </Modal>
+      )}
+        </>
       )}
     </div>
   );

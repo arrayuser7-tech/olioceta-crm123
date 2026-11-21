@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useCRM } from '@/context/CRMContext';
 import {
   Building2,
@@ -20,6 +20,7 @@ import {
   Plus,
   RefreshCw,
   Terminal,
+  Upload,
 } from 'lucide-react';
 import { Toast } from '@/components/ui';
 import BusinessLogo from '@/components/BusinessLogo';
@@ -160,6 +161,40 @@ export default function Settings() {
   const [brandingLogoUrl, setBrandingLogoUrl] = useState(state.settings.logoUrl || '');
   const [logoTestStatus, setLogoTestStatus] = useState<'idle' | 'loading' | 'valid' | 'error'>('idle');
   const [logoErrorMsg, setLogoErrorMsg] = useState('');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (!file.type.startsWith('image/')) {
+      setLogoTestStatus('error');
+      setLogoErrorMsg('File must be an image (PNG, JPG, SVG, WebP).');
+      return;
+    }
+
+    if (file.size > 5 * 1024 * 1024) {
+      setLogoTestStatus('error');
+      setLogoErrorMsg('Image size exceeds 5MB limit.');
+      return;
+    }
+
+    const reader = new FileReader();
+    setLogoTestStatus('loading');
+    reader.onload = (event) => {
+      const dataUrl = event.target?.result as string;
+      if (dataUrl) {
+        setBrandingLogoUrl(dataUrl);
+        setLogoTestStatus('valid');
+        setLogoErrorMsg('');
+      }
+    };
+    reader.onerror = () => {
+      setLogoTestStatus('error');
+      setLogoErrorMsg('Failed to read image file.');
+    };
+    reader.readAsDataURL(file);
+  };
 
   // Preset sample brands for instant testing
   const samplePresets = [
@@ -227,17 +262,24 @@ export default function Settings() {
     const cleanName = brandingName.trim() || 'My Business';
 
     if (cleanUrl && logoTestStatus === 'error') {
-      setToastMessage('Cannot save branding: Image URL is invalid. Current branding preserved.');
+      setToastMessage('Cannot save branding: Image is invalid. Current branding preserved.');
       return;
     }
+
+    const finalLogoUrl = cleanUrl || undefined;
 
     dispatch({
       type: 'UPDATE_SETTINGS',
       settings: {
         businessName: cleanName,
-        logoUrl: cleanUrl || undefined,
+        logoUrl: finalLogoUrl,
       },
     });
+
+    api.updateSettings({
+      businessName: cleanName,
+      logoUrl: finalLogoUrl,
+    }).catch(err => console.error('Failed to save branding to backend:', err));
 
     setProfile(prev => ({ ...prev, businessName: cleanName }));
     setToastMessage('Business branding applied across the entire CRM!');
@@ -253,6 +295,9 @@ export default function Settings() {
         logoUrl: undefined,
       },
     });
+    api.updateSettings({
+      logoUrl: '' as any,
+    }).catch(err => console.error('Failed to remove logo from backend:', err));
     setToastMessage('Logo removed. Monogram badge fallback is now active.');
   };
 
@@ -477,19 +522,36 @@ export default function Settings() {
                       </span>
                     )}
                   </div>
-                  <input
-                    type="url"
-                    value={brandingLogoUrl}
-                    onChange={e => handleLogoUrlChange(e.target.value)}
-                    placeholder="https://example.com/logo.png"
-                    className={`w-full px-3.5 py-2.5 bg-surface-50 border rounded-xl text-sm text-surface-900 focus:bg-white transition-all outline-none ${
-                      logoTestStatus === 'error'
-                        ? 'border-red-400 bg-red-50/20 focus:border-red-500'
-                        : 'border-surface-200 focus:border-primary-500'
-                    }`}
-                  />
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      value={brandingLogoUrl}
+                      onChange={e => handleLogoUrlChange(e.target.value)}
+                      placeholder="https://example.com/logo.png or upload image below"
+                      className={`flex-1 px-3.5 py-2.5 bg-surface-50 border rounded-xl text-sm text-surface-900 focus:bg-white transition-all outline-none ${
+                        logoTestStatus === 'error'
+                          ? 'border-red-400 bg-red-50/20 focus:border-red-500'
+                          : 'border-surface-200 focus:border-primary-500'
+                      }`}
+                    />
+                    <input
+                      type="file"
+                      ref={fileInputRef}
+                      accept="image/png,image/jpeg,image/svg+xml,image/webp"
+                      onChange={handleFileUpload}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="btn-secondary flex items-center justify-center gap-1.5 text-xs py-2.5 px-3.5 shrink-0 cursor-pointer"
+                      title="Upload business branding photo from your device"
+                    >
+                      <Upload size={14} /> Upload Photo
+                    </button>
+                  </div>
                   <p className="text-[11px] text-surface-500 mt-1">
-                    Add a direct image URL for your business logo. Supports PNG, JPG, JPEG, SVG, and WebP formats. Transparent PNG or SVG logos are recommended.
+                    Provide a direct image URL or upload an image file (PNG, JPG, SVG, WebP up to 5MB).
                   </p>
                   {logoErrorMsg && (
                     <div className="mt-2 text-xs text-red-600 flex items-start gap-1.5 p-2.5 bg-red-50 rounded-lg border border-red-200">

@@ -206,6 +206,36 @@ export default function Leads() {
     setToastMessage(`Status updated to ${status}`);
   };
 
+  const handleExportCSV = () => {
+    if (!state.leads || state.leads.length === 0) {
+      setToastMessage('No leads to export.');
+      return;
+    }
+    const headers = ['ID', 'Name', 'Phone', 'Email', 'Source', 'Status', 'Temperature', 'Pipeline Stage', 'Date Received'];
+    const rows = state.leads.map(l => [
+      `"${l.id}"`,
+      `"${(l.name || '').replace(/"/g, '""')}"`,
+      `"${(l.phone || '').replace(/"/g, '""')}"`,
+      `"${(l.email || '').replace(/"/g, '""')}"`,
+      `"${l.source || ''}"`,
+      `"${l.status || ''}"`,
+      `"${l.temperature || ''}"`,
+      `"${l.pipelineStage || ''}"`,
+      `"${l.dateReceived || ''}"`,
+    ]);
+    const csvContent = [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', `leads_export_${new Date().toISOString().split('T')[0]}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    setToastMessage(`Exported ${state.leads.length} leads to CSV`);
+  };
+
   return (
     <div className="space-y-6">
       {/* Page Header Actions */}
@@ -218,7 +248,7 @@ export default function Leads() {
         </div>
         <div className="flex items-center gap-2.5">
           <button
-            onClick={() => setToastMessage('Leads exported to CSV (Demo)')}
+            onClick={handleExportCSV}
             className="btn-secondary text-xs sm:text-sm py-2"
           >
             <Download size={16} />

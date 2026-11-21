@@ -146,7 +146,7 @@ export const db = {
     if (supabase) {
       const updateData: Record<string, any> = { updated_at: new Date().toISOString() };
       if (patch.businessName !== undefined) updateData.business_name = patch.businessName;
-      if (patch.logoUrl !== undefined) updateData.logo_url = patch.logoUrl;
+      if (patch.logoUrl !== undefined) updateData.logo_url = patch.logoUrl || null;
       if (patch.industry !== undefined) updateData.industry = patch.industry;
       if (patch.phone !== undefined) updateData.phone = patch.phone;
       if (patch.address !== undefined) updateData.address = patch.address;
@@ -158,7 +158,7 @@ export const db = {
       if (patch.bufferTime !== undefined) updateData.buffer_time = patch.bufferTime;
       if (patch.notifications !== undefined) updateData.notifications = patch.notifications;
 
-      const { error } = await supabase.from('business_settings').update(updateData).eq('id', 'default');
+      const { error } = await supabase.from('business_settings').upsert({ id: 'default', ...updateData });
       if (error && config.nodeEnv === 'production') throw error;
     }
     localStore.settings = { ...localStore.settings, ...patch };

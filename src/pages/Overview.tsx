@@ -13,9 +13,7 @@ import {
 import { Modal, StatusBadge } from '@/components/ui';
 import type { Lead, Appointment, LeadTemperature, AppointmentStatus } from '@/types';
 import { useCRM } from '@/context/CRMContext';
-import {
-  getMonthlyCosts, getLeadsBySource,
-} from '@/data/demo-data';
+import { getMonthlyCosts } from '@/data/demo-data';
 import {
   getTotalWonRevenue, getWonDeals, getPendingPipelineValue,
   getConversionRate, getRevenueChartData,
@@ -203,29 +201,80 @@ export default function Overview() {
   const conversionRate = useMemo(() => getConversionRate(wonDeals.length, state.leads.length), [wonDeals.length, state.leads.length]);
 
   const revenueData = useMemo(() => getRevenueChartData(state.deals, dateRange), [state.deals, dateRange]);
-  const costsData = useMemo(() => getMonthlyCosts(), []);
-  const leadsBySource = useMemo(() => getLeadsBySource(), []);
+  const costsData = useMemo(() => {
+    if (state.costs && state.costs.length > 0) {
+      const monthMap: Record<string, { month: string; total: number; ai: number; telephony: number; ads: number; other: number }> = {};
+      state.costs.forEach(c => {
+        const date = new Date(c.date || Date.now());
+        const mName = date.toLocaleString('default', { month: 'short' });
+        if (!monthMap[mName]) {
+          monthMap[mName] = { month: mName, total: 0, ai: 0, telephony: 0, ads: 0, other: 0 };
+        }
+        const amt = Number(c.amount) || 0;
+        monthMap[mName].total += amt;
+        const cat = (c.category || '').toLowerCase();
+        if (cat.includes('ai')) monthMap[mName].ai += amt;
+        else if (cat.includes('tel') || cat.includes('voice') || cat.includes('call')) monthMap[mName].telephony += amt;
+        else if (cat.includes('ad') || cat.includes('meta') || cat.includes('google')) monthMap[mName].ads += amt;
+        else monthMap[mName].other += amt;
+      });
+      const entries = Object.values(monthMap);
+      if (entries.length > 0) return entries;
+    }
+    return getMonthlyCosts();
+  }, [state.costs]);
+
+  // Compute live acquisition sources strictly from real state.leads
+  const leadsBySource = useMemo(() => {
+    if (!state.leads || state.leads.length === 0) return [];
+
+    const sourceLabels: Record<string, string> = {
+      meta_ads: 'Meta Ads',
+      google_ads: 'Google Ads',
+      website: 'Website',
+      direct_call: 'Direct Calls',
+      whatsapp: 'WhatsApp',
+      manual: 'Manual',
+      referral: 'Referrals',
+    };
+
+    const counts: Record<string, number> = {};
+    state.leads.forEach(l => {
+      const srcKey = l.source || 'website';
+      const label = sourceLabels[srcKey] || srcKey.replace('_', ' ').replace(/\b\w/g, c => c.toUpperCase());
+      counts[label] = (counts[label] || 0) + 1;
+    });
+
+    const total = state.leads.length;
+    return Object.entries(counts)
+      .map(([source, count]) => ({
+        source,
+        count,
+        percentage: total > 0 ? Math.round((count / total) * 100) : 0,
+      }))
+      .sort((a, b) => b.count - a.count);
+  }, [state.leads]);
+
+  // Funnel based on actual live leads, appointments, and won deals
   const funnelData = useMemo(() => {
-    const leadCount = state.leads.length || 12;
+    const totalLeads = state.leads.length;
     const contactedLeads = state.leads.filter(l =>
       l.pipelineStage !== 'leads' || l.status !== 'new' || (l.stageHistory && l.stageHistory.length > 1)
     ).length;
-    const contactedCount = contactedLeads || Math.round(leadCount * 0.83);
 
     const respondedLeads = state.leads.filter(l =>
       ['responded', 'qualified', 'converted'].includes(l.status) ||
       ['responded', 'follow_up', 'meeting_booked', 'deal_won'].includes(l.pipelineStage) ||
       (l.stageHistory && l.stageHistory.some(s => ['responded', 'meeting_booked', 'deal_won'].includes(s)))
     ).length;
-    const respondedCount = respondedLeads || Math.round(contactedCount * 0.7);
 
-    const apptCount = state.appointments.length || 7;
+    const apptCount = state.appointments.length;
     const wonCount = wonDeals.length;
 
     return [
-      { stage: 'Leads', count: leadCount },
-      { stage: 'Contacted', count: contactedCount },
-      { stage: 'Responded', count: respondedCount },
+      { stage: 'Leads', count: totalLeads },
+      { stage: 'Contacted', count: contactedLeads },
+      { stage: 'Responded', count: respondedLeads },
       { stage: 'Meeting Booked', count: apptCount },
       { stage: 'Deal Won', count: wonCount },
     ];
@@ -558,57 +607,66 @@ export default function Overview() {
             </button>
           </div>
 
-          <div className="h-64 flex flex-col sm:flex-row items-center gap-4">
-            <div className="w-full sm:w-1/2 h-full cursor-pointer" title="Click slice to filter leads by source">
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie
-                    data={leadsBySource}
-                    dataKey="count"
-                    nameKey="source"
-                    cx="50%"
-                    cy="50%"
-                    outerRadius={85}
-                    innerRadius={52}
-                    paddingAngle={2}
-                    onClick={(entry: any) => {
-                      if (entry && entry.source) {
-                        navigate(`/leads?source=${getSourceKey(entry.source)}&period=${dateRange}`);
-                      }
-                    }}
-                  >
-                    {leadsBySource.map((_, i) => (
-                      <Cell key={i} fill={SOURCE_PALETTE[i % SOURCE_PALETTE.length]} />
-                    ))}
-                  </Pie>
-                  <Tooltip content={<CustomChartTooltip />} />
-                </PieChart>
-              </ResponsiveContainer>
+          {leadsBySource.length === 0 ? (
+            <div className="h-48 flex flex-col items-center justify-center text-center p-4">
+              <Users size={28} className="text-[#9AA19B] mb-2 opacity-40" />
+              <p className="text-xs font-semibold text-[#171C19]">No lead acquisition data yet</p>
+              <p className="text-[11px] text-[#737B75] mt-0.5">Leads from Meta Ads, Google, Website, or Calls will appear here.</p>
             </div>
+          ) : (
+            <div className="min-h-[260px] sm:h-64 flex flex-col sm:flex-row items-center gap-4 sm:gap-6 py-2">
+              <div className="w-full sm:w-1/2 h-48 sm:h-full cursor-pointer shrink-0" title="Click slice to filter leads by source">
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie
+                      data={leadsBySource}
+                      dataKey="count"
+                      nameKey="source"
+                      cx="50%"
+                      cy="50%"
+                      outerRadius={75}
+                      innerRadius={46}
+                      paddingAngle={2}
+                      onClick={(entry: any) => {
+                        if (entry && entry.source) {
+                          navigate(`/leads?source=${getSourceKey(entry.source)}&period=${dateRange}`);
+                        }
+                      }}
+                    >
+                      {leadsBySource.map((_, i) => (
+                        <Cell key={i} fill={SOURCE_PALETTE[i % SOURCE_PALETTE.length]} />
+                      ))}
+                    </Pie>
+                    <Tooltip content={<CustomChartTooltip />} />
+                  </PieChart>
+                </ResponsiveContainer>
+              </div>
 
-            {/* Custom Clean Legend List (Clickable rows) */}
-            <div className="w-full sm:w-1/2 space-y-1 text-xs">
-              {leadsBySource.map((item, i) => (
-                <div
-                  key={item.source}
-                  onClick={() => navigate(`/leads?source=${getSourceKey(item.source)}&period=${dateRange}`)}
-                  className="flex items-center justify-between py-1.5 px-2 rounded-lg hover:bg-[#F5F6F4] border-b border-[#EDF0ED] last:border-0 cursor-pointer group transition-colors"
-                  title={`Filter leads by ${item.source}`}
-                >
-                  <span className="flex items-center gap-2 text-[#737B75] group-hover:text-[#171C19] transition-colors">
-                    <span
-                      className="w-2 h-2 rounded-full shrink-0"
-                      style={{ backgroundColor: SOURCE_PALETTE[i % SOURCE_PALETTE.length] }}
-                    />
-                    <span className="truncate">{item.source}</span>
-                  </span>
-                  <span className="font-mono text-[#171C19] font-medium ml-2 flex items-center gap-1 group-hover:text-[#087F5B]">
-                    {item.count} <span className="text-[#9AA19B] font-normal text-[11px]">({item.percentage}%)</span>
-                    <ArrowUpRight size={11} className="text-[#9AA19B] group-hover:text-[#087F5B] transition-transform" />
-                  </span>
-                </div>
-              ))}
+              {/* Custom Clean Legend List (Clickable rows, responsive wrap) */}
+              <div className="w-full sm:w-1/2 space-y-1 text-xs">
+                {leadsBySource.map((item, i) => (
+                  <div
+                    key={item.source}
+                    onClick={() => navigate(`/leads?source=${getSourceKey(item.source)}&period=${dateRange}`)}
+                    className="flex items-center justify-between py-1.5 px-2 rounded-lg hover:bg-[#F5F6F4] border-b border-[#EDF0ED] last:border-0 cursor-pointer group transition-colors"
+                    title={`Filter leads by ${item.source}`}
+                  >
+                    <span className="flex items-center gap-2 text-[#737B75] group-hover:text-[#171C19] transition-colors min-w-0">
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: SOURCE_PALETTE[i % SOURCE_PALETTE.length] }}
+                      />
+                      <span className="truncate">{item.source}</span>
+                    </span>
+                    <span className="font-mono text-[#171C19] font-medium ml-2 flex items-center gap-1 group-hover:text-[#087F5B] shrink-0">
+                      {item.count} <span className="text-[#9AA19B] font-normal text-[11px]">({item.percentage}%)</span>
+                      <ArrowUpRight size={11} className="text-[#9AA19B] group-hover:text-[#087F5B] transition-transform" />
+                    </span>
+                  </div>
+                ))}
+              </div>
             </div>
+          )}
           </div>
         </div>
 
