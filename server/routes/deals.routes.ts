@@ -63,6 +63,19 @@ router.post('/deals', requireAnyAuth(['deals:write']), async (req: Authenticated
     const saved = await db.saveDealWithOutbox(newDeal, outboxEvent);
 
     if (saved.leadId) {
+      if (isWon) {
+        const lead = (await db.getLeads(true)).find(l => l.id === saved.leadId);
+        if (lead) {
+          const history = lead.stageHistory || [lead.pipelineStage];
+          const newHistory = history.includes('deal_won') ? history : [...history, 'deal_won' as const];
+          await db.updateLead(saved.leadId, {
+            pipelineStage: 'deal_won',
+            stageHistory: newHistory,
+            lastActivity: now,
+          });
+        }
+      }
+
       const act: ActivityEvent = {
         id: `act-${Date.now()}`,
         leadId: saved.leadId,
@@ -122,6 +135,28 @@ router.patch('/deals/:id', requireAnyAuth(['deals:write']), async (req: Authenti
     }) : undefined;
 
     const saved = await db.saveDealWithOutbox(updatedDeal, outboxEvent);
+
+    if (saved.leadId && patch.status !== undefined) {
+      const now = new Date().toISOString();
+      const lead = (await db.getLeads(true)).find(l => l.id === saved.leadId);
+      if (lead) {
+        const history = lead.stageHistory || [lead.pipelineStage];
+        if (saved.status === 'won') {
+          const newHistory = history.includes('deal_won') ? history : [...history, 'deal_won' as const];
+          await db.updateLead(saved.leadId, {
+            pipelineStage: 'deal_won',
+            stageHistory: newHistory,
+            lastActivity: now,
+          });
+        } else if (lead.pipelineStage === 'deal_won') {
+          const prevStage = history.filter(s => s !== 'deal_won').slice(-1)[0] || 'meeting_booked';
+          await db.updateLead(saved.leadId, {
+            pipelineStage: prevStage as any,
+            lastActivity: now,
+          });
+        }
+      }
+    }
 
     if (isManual && outboxEvent) {
       outboxDispatcher.triggerNow().catch(() => {});

@@ -11,16 +11,17 @@ export interface DateRange {
   label: string;
 }
 
-export function getDateRange(period: TimePeriod, year = 2026): DateRange {
-  const currentYear = year;
-  const currentMonth = 10; // November (0-indexed)
+export function getDateRange(period: TimePeriod, customYear?: number): DateRange {
+  const now = new Date();
+  const currentYear = customYear ?? now.getFullYear();
+  const currentMonth = now.getMonth();
 
   switch (period) {
     case 'current_month':
       return {
         start: new Date(currentYear, currentMonth, 1, 0, 0, 0),
         end: new Date(currentYear, currentMonth + 1, 0, 23, 59, 59),
-        label: 'Current Month (Nov 2026)',
+        label: `Current Month (${now.toLocaleString('default', { month: 'short' })} ${currentYear})`,
       };
     case 'yearly':
       return {
@@ -31,7 +32,7 @@ export function getDateRange(period: TimePeriod, year = 2026): DateRange {
     case 'year_to_date':
       return {
         start: new Date(currentYear, 0, 1, 0, 0, 0),
-        end: new Date(currentYear, currentMonth, 9, 23, 59, 59), // Up to current date, no future dates!
+        end: new Date(currentYear, currentMonth, now.getDate(), 23, 59, 59),
         label: `Year to Date (${currentYear})`,
       };
     default:
@@ -80,32 +81,25 @@ export function getFilteredRevenueData(period: TimePeriod, deals: Deal[] = []) {
   return getRevenueChartData(deals, period);
 }
 
-// Generate costs data based on period
-export function getFilteredCostsData(period: TimePeriod) {
-  if (period === 'current_month') {
-    return [
-      { month: 'Week 1', total: 280, ai: 55, telephony: 12, ads: 180, other: 33 },
-      { month: 'Week 2', total: 320, ai: 68, telephony: 14, ads: 210, other: 28 },
-      { month: 'Week 3', total: 290, ai: 52, telephony: 10, ads: 195, other: 33 },
-      { month: 'Week 4', total: 272, ai: 53, telephony: 10, ads: 185, other: 24 },
-    ];
+// Generate costs data based on period and actual cost entries
+export function getFilteredCostsData(period: TimePeriod, costs: CostEntry[] = []) {
+  if (costs.length > 0) {
+    const monthMap: Record<string, { month: string; total: number; ai: number; telephony: number; ads: number; other: number }> = {};
+    costs.forEach(c => {
+      const dt = new Date(c.date || Date.now());
+      const label = dt.toLocaleString('default', { month: 'short' });
+      if (!monthMap[label]) {
+        monthMap[label] = { month: label, total: 0, ai: 0, telephony: 0, ads: 0, other: 0 };
+      }
+      const amt = Number(c.amount) || 0;
+      monthMap[label].total += amt;
+      const cat = (c.category || '').toLowerCase();
+      if (cat.includes('ai')) monthMap[label].ai += amt;
+      else if (cat.includes('tel') || cat.includes('voice') || cat.includes('call')) monthMap[label].telephony += amt;
+      else if (cat.includes('ad') || cat.includes('meta') || cat.includes('google')) monthMap[label].ads += amt;
+      else monthMap[label].other += amt;
+    });
+    return Object.values(monthMap);
   }
-
-  if (period === 'year_to_date') {
-    return [
-      { month: 'Jan', total: 680, ai: 140, telephony: 28, ads: 420, other: 92 },
-      { month: 'Mar', total: 720, ai: 155, telephony: 30, ads: 450, other: 85 },
-      { month: 'May', total: 790, ai: 165, telephony: 32, ads: 500, other: 93 },
-      { month: 'Jul', total: 890, ai: 195, telephony: 38, ads: 560, other: 97 },
-      { month: 'Sep', total: 950, ai: 210, telephony: 42, ads: 600, other: 98 },
-      { month: 'Nov', total: 1162, ai: 228, telephony: 46, ads: 770, other: 118 },
-    ];
-  }
-
-  return [
-    { month: 'Q1', total: 2100, ai: 435, telephony: 90, ads: 1300, other: 275 },
-    { month: 'Q2', total: 2400, ai: 520, telephony: 105, ads: 1500, other: 275 },
-    { month: 'Q3', total: 2620, ai: 575, telephony: 112, ads: 1640, other: 293 },
-    { month: 'Q4 (Est)', total: 3400, ai: 684, telephony: 138, ads: 2280, other: 298 },
-  ];
+  return [];
 }

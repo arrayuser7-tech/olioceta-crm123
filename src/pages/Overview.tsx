@@ -13,7 +13,6 @@ import {
 import { Modal, StatusBadge } from '@/components/ui';
 import type { Lead, Appointment, LeadTemperature, AppointmentStatus } from '@/types';
 import { useCRM } from '@/context/CRMContext';
-import { getMonthlyCosts } from '@/data/demo-data';
 import {
   getTotalWonRevenue, getWonDeals, getPendingPipelineValue,
   getConversionRate, getRevenueChartData,
@@ -218,10 +217,9 @@ export default function Overview() {
         else if (cat.includes('ad') || cat.includes('meta') || cat.includes('google')) monthMap[mName].ads += amt;
         else monthMap[mName].other += amt;
       });
-      const entries = Object.values(monthMap);
-      if (entries.length > 0) return entries;
+      return Object.values(monthMap);
     }
-    return getMonthlyCosts();
+    return [];
   }, [state.costs]);
 
   // Compute live acquisition sources strictly from real state.leads

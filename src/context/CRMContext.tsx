@@ -48,15 +48,15 @@ const initialState: CRMState = {
   isAuthenticated: Boolean(getAuthToken()),
   isLoading: true,
   error: null,
-  leads: demo.leads,
-  appointments: demo.appointments,
-  deals: demo.deals,
-  calls: demo.calls,
-  conversations: demo.conversations,
+  leads: [],
+  appointments: [],
+  deals: [],
+  calls: [],
+  conversations: [],
   campaigns: [],
-  automations: demo.automations,
-  costs: demo.costs,
-  activities: demo.activities,
+  automations: [],
+  costs: [],
+  activities: [],
   settings: demo.settings,
 };
 
@@ -353,14 +353,14 @@ export function CRMProvider({ children }: { children: ReactNode }) {
     try {
       rawDispatch({ type: 'SET_LOADING', isLoading: true });
       const [leads, appointments, deals, calls, automations, campaigns, costs, activities, settings] = await Promise.all([
-        api.getLeads().catch(() => demo.leads),
-        api.getAppointments().catch(() => demo.appointments),
-        api.getDeals().catch(() => demo.deals),
-        api.getCalls().catch(() => demo.calls),
-        api.getAutomations().catch(() => demo.automations),
+        api.getLeads().catch(() => []),
+        api.getAppointments().catch(() => []),
+        api.getDeals().catch(() => []),
+        api.getCalls().catch(() => []),
+        api.getAutomations().catch(() => []),
         api.getCampaigns().catch(() => []),
-        api.getCosts().catch(() => demo.costs),
-        api.getActivities().catch(() => demo.activities),
+        api.getCosts().catch(() => []),
+        api.getActivities().catch(() => []),
         api.getSettings().catch(() => demo.settings),
       ]);
 
@@ -467,22 +467,28 @@ export function CRMProvider({ children }: { children: ReactNode }) {
       case 'ADD_APPOINTMENT':
         api.createAppointment(action.appointment)
           .then(() => {
-            Promise.all([api.getLeads(), api.getActivities()]).then(([leads, activities]) => {
-              rawDispatch({ type: 'SET_INITIAL_DATA', payload: { leads, activities } });
+            Promise.all([api.getAppointments(), api.getLeads(), api.getActivities()]).then(([appointments, leads, activities]) => {
+              rawDispatch({ type: 'SET_INITIAL_DATA', payload: { appointments, leads, activities } });
             }).catch(() => {});
           })
           .catch(err => console.error('Failed to sync appointment:', err));
         break;
 
       case 'UPDATE_APPOINTMENT':
-        api.updateAppointment(action.appointment.id, action.appointment).catch(err => console.error('Failed to sync appointment:', err));
+        api.updateAppointment(action.appointment.id, action.appointment)
+          .then(() => {
+            Promise.all([api.getAppointments(), api.getLeads(), api.getActivities()]).then(([appointments, leads, activities]) => {
+              rawDispatch({ type: 'SET_INITIAL_DATA', payload: { appointments, leads, activities } });
+            }).catch(() => {});
+          })
+          .catch(err => console.error('Failed to sync appointment:', err));
         break;
 
       case 'ADD_DEAL':
         api.createDeal(action.deal)
           .then(() => {
-            Promise.all([api.getLeads(), api.getActivities()]).then(([leads, activities]) => {
-              rawDispatch({ type: 'SET_INITIAL_DATA', payload: { leads, activities } });
+            Promise.all([api.getDeals(), api.getLeads(), api.getActivities()]).then(([deals, leads, activities]) => {
+              rawDispatch({ type: 'SET_INITIAL_DATA', payload: { deals, leads, activities } });
             }).catch(() => {});
           })
           .catch(err => console.error('Failed to sync deal:', err));
@@ -491,8 +497,8 @@ export function CRMProvider({ children }: { children: ReactNode }) {
       case 'UPDATE_DEAL':
         api.updateDeal(action.deal.id, action.deal)
           .then(() => {
-            Promise.all([api.getLeads(), api.getActivities()]).then(([leads, activities]) => {
-              rawDispatch({ type: 'SET_INITIAL_DATA', payload: { leads, activities } });
+            Promise.all([api.getDeals(), api.getLeads(), api.getActivities()]).then(([deals, leads, activities]) => {
+              rawDispatch({ type: 'SET_INITIAL_DATA', payload: { deals, leads, activities } });
             }).catch(() => {});
           })
           .catch(err => console.error('Failed to sync deal:', err));

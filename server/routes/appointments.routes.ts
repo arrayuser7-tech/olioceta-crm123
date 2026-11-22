@@ -78,6 +78,20 @@ router.post('/appointments', requireAnyAuth(['appointments:write']), async (req:
 
     const saved = await db.saveAppointmentWithOutbox(newAppointment, outboxEvent);
 
+    if (saved.leadId) {
+      const lead = (await db.getLeads(true)).find(l => l.id === saved.leadId);
+      if (lead) {
+        const history = lead.stageHistory || [lead.pipelineStage];
+        const newHistory = history.includes('meeting_booked') ? history : [...history, 'meeting_booked' as const];
+        await db.updateLead(saved.leadId, {
+          pipelineStage: 'meeting_booked',
+          stageHistory: newHistory,
+          lastActivity: now,
+          nextAction: `${saved.type} on ${saved.date} at ${saved.time}`,
+        });
+      }
+    }
+
     // Activity timeline entry
     const act: ActivityEvent = {
       id: `act-${Date.now()}`,

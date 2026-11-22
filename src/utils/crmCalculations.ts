@@ -73,69 +73,58 @@ export function formatCurrency(amount: number): string {
 
 /**
  * Computes revenue chart series directly from canonical deal data.
- * Nov 2026 is the anchor demo period.
  */
 export function getRevenueChartData(deals: Deal[], period: 'current_month' | 'year_to_date' | 'yearly' | string = 'current_month') {
   const wonDeals = getWonDeals(deals);
-
-  // Calculate current month (Nov 2026) won revenue
-  const currentMonthWonRevenue = wonDeals
-    .filter(d => {
-      const date = d.closedDate || d.createdDate;
-      return !date || date.startsWith('2026-11');
-    })
-    .reduce((sum, d) => sum + (Number(d.contractValue) || 0), 0);
+  const now = new Date();
+  const currentMonthPrefix = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 
   if (period === 'current_month') {
-    // Break down current month into 4 weeks
-    // Baseline distribution for Nov 2026 with real-time updates
-    const baseW1 = 1200; // Deal-001 closed Nov 1
-    const additionalNovRevenue = Math.max(0, currentMonthWonRevenue - baseW1);
-
-    // If currentMonthWonRevenue was modified below baseW1, scale proportionally
-    if (currentMonthWonRevenue <= baseW1) {
-      const scale = currentMonthWonRevenue / (baseW1 || 1);
-      return [
-        { month: 'Week 1', contractValue: Math.round(baseW1 * scale) },
-        { month: 'Week 2', contractValue: 0 },
-        { month: 'Week 3', contractValue: 0 },
-        { month: 'Week 4', contractValue: 0 },
-      ];
-    }
-
-    return [
-      { month: 'Week 1', contractValue: baseW1 },
-      { month: 'Week 2', contractValue: Math.round(additionalNovRevenue * 0.6) },
-      { month: 'Week 3', contractValue: Math.round(additionalNovRevenue * 0.4) },
-      { month: 'Week 4', contractValue: currentMonthWonRevenue },
+    const weeks = [
+      { month: 'Week 1', contractValue: 0 },
+      { month: 'Week 2', contractValue: 0 },
+      { month: 'Week 3', contractValue: 0 },
+      { month: 'Week 4', contractValue: 0 },
     ];
+
+    wonDeals.forEach(d => {
+      const dateStr = d.closedDate || d.createdDate;
+      if (!dateStr || dateStr.startsWith(currentMonthPrefix)) {
+        const day = dateStr ? new Date(dateStr).getDate() : 1;
+        const weekIndex = Math.min(Math.floor((day - 1) / 7), 3);
+        weeks[weekIndex].contractValue += Number(d.contractValue) || 0;
+      }
+    });
+
+    return weeks;
   }
+
+  // Group by month for yearly or year_to_date
+  const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const monthMap: Record<string, number> = {};
+  monthNames.forEach(m => { monthMap[m] = 0; });
+
+  wonDeals.forEach(d => {
+    const dateStr = d.closedDate || d.createdDate;
+    if (dateStr) {
+      const dt = new Date(dateStr);
+      const mName = monthNames[dt.getMonth()];
+      if (mName) {
+        monthMap[mName] = (monthMap[mName] || 0) + (Number(d.contractValue) || 0);
+      }
+    }
+  });
 
   if (period === 'year_to_date') {
-    // Jan to Nov 2026
-    return [
-      { month: 'Jan', contractValue: 2800 },
-      { month: 'Mar', contractValue: 3900 },
-      { month: 'May', contractValue: 4500 },
-      { month: 'Jul', contractValue: 5100 },
-      { month: 'Sep', contractValue: 6200 },
-      { month: 'Nov', contractValue: currentMonthWonRevenue },
-    ];
+    const currentMonthIdx = now.getMonth();
+    return monthNames.slice(0, currentMonthIdx + 1).map(m => ({
+      month: m,
+      contractValue: monthMap[m],
+    }));
   }
 
-  // Yearly (all months)
-  return [
-    { month: 'Jan', contractValue: 2800 },
-    { month: 'Feb', contractValue: 3200 },
-    { month: 'Mar', contractValue: 3900 },
-    { month: 'Apr', contractValue: 3600 },
-    { month: 'May', contractValue: 4500 },
-    { month: 'Jun', contractValue: 4200 },
-    { month: 'Jul', contractValue: 5100 },
-    { month: 'Aug', contractValue: 3800 },
-    { month: 'Sep', contractValue: 6200 },
-    { month: 'Oct', contractValue: 7800 },
-    { month: 'Nov', contractValue: currentMonthWonRevenue },
-    { month: 'Dec (Proj)', contractValue: Math.round(currentMonthWonRevenue * 1.15) },
-  ];
+  return monthNames.map(m => ({
+    month: m,
+    contractValue: monthMap[m],
+  }));
 }

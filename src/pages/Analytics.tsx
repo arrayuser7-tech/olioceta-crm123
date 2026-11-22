@@ -74,7 +74,7 @@ export default function Analytics() {
   // Period-driven dataset calculations
   const activeDateRange = useMemo(() => getDateRange(timePeriod), [timePeriod]);
   const revenueData = useMemo(() => getRevenueChartData(state.deals, timePeriod), [state.deals, timePeriod]);
-  const costsData = useMemo(() => getFilteredCostsData(timePeriod), [timePeriod]);
+  const costsData = useMemo(() => getFilteredCostsData(timePeriod, state.costs), [timePeriod, state.costs]);
 
   // Dynamic metrics based on timePeriod
   const periodLeads = useMemo(() => filterLeadsByPeriod(state.leads, timePeriod), [state.leads, timePeriod]);
