@@ -14,7 +14,7 @@ export const settings: BusinessSettings = {
   address: '1240 Oak Avenue, Suite 200, Austin, TX 78701',
   timezone: 'America/Chicago',
   currency: 'USD',
-  pin: '123456',
+  pin: '',
   businessHours: {
     monday: { open: '08:00', close: '17:00', closed: false },
     tuesday: { open: '08:00', close: '17:00', closed: false },

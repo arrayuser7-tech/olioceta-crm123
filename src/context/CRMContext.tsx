@@ -98,11 +98,7 @@ function crmReducer(state: CRMState, action: CRMAction): CRMState {
       };
 
     case 'LOGIN':
-      // Local fallback check only if backend is unreachable and matches custom PIN
-      if (state.settings.pin && action.pin === state.settings.pin) {
-        return { ...state, isAuthenticated: true, error: null };
-      }
-      return { ...state, error: 'Invalid PIN' };
+      return { ...state, error: null };
 
     case 'LOGOUT':
       removeAuthToken();
@@ -427,18 +423,7 @@ export function CRMProvider({ children }: { children: ReactNode }) {
         return true;
       }
       return false;
-    } catch (err: any) {
-      // If the backend actively rejected the PIN, do not bypass with fallback
-      const msg = (err?.message || '').toLowerCase();
-      if (msg.includes('401') || msg.includes('incorrect') || msg.includes('invalid') || msg.includes('pin')) {
-        return false;
-      }
-      // Offline fallback only when backend is unreachable AND pin matches current settings
-      if (state.settings.pin && pin === state.settings.pin) {
-        rawDispatch({ type: 'LOGIN_SUCCESS' });
-        await loadRemoteData();
-        return true;
-      }
+    } catch {
       return false;
     }
   };
@@ -522,7 +507,7 @@ export function CRMProvider({ children }: { children: ReactNode }) {
         break;
 
       case 'CHANGE_PIN':
-        api.changePin('', action.newPin).catch(err => console.error('Failed to change PIN:', err));
+        // PIN persistence is handled directly with the API in Settings.tsx
         break;
     }
   };

@@ -97,19 +97,21 @@ router.post('/auth/logout', (_req, res) => {
 // Change PIN
 router.post('/auth/change-pin', requireSessionAuth, async (req, res) => {
   const { currentPin, newPin } = req.body;
-  if (!newPin || typeof newPin !== 'string' || newPin.length !== 6) {
+  if (!currentPin || typeof currentPin !== 'string') {
+    return res.status(400).json({ error: 'Current PIN Required', message: 'Current PIN is required.' });
+  }
+  if (!newPin || typeof newPin !== 'string' || newPin.length !== 6 || !/^\d+$/.test(newPin)) {
     return res.status(400).json({ error: 'Invalid PIN', message: 'New PIN must be exactly 6 digits.' });
   }
 
   try {
     const settings = await db.getSettings();
-    if (currentPin) {
-      const isMatch = settings.pinHash
-        ? await bcrypt.compare(currentPin, settings.pinHash)
-        : currentPin === settings.pin;
-      if (!isMatch) {
-        return res.status(400).json({ error: 'Incorrect PIN', message: 'Current PIN is incorrect.' });
-      }
+    const isMatch = settings.pinHash
+      ? await bcrypt.compare(currentPin, settings.pinHash)
+      : currentPin === settings.pin;
+
+    if (!isMatch) {
+      return res.status(400).json({ error: 'Incorrect PIN', message: 'Current PIN is incorrect.' });
     }
 
     const newPinHash = await bcrypt.hash(newPin, 10);

@@ -357,14 +357,10 @@ export default function Settings() {
     setToastMessage('Notification settings updated');
   };
 
-  const handleChangePin = (e: React.FormEvent) => {
+  const handleChangePin = async (e: React.FormEvent) => {
     e.preventDefault();
     setPinError('');
 
-    if (currentPinInput !== state.settings.pin) {
-      setPinError('Current PIN does not match.');
-      return;
-    }
     if (newPinInput.length !== 6 || !/^\d+$/.test(newPinInput)) {
       setPinError('New PIN must be exactly 6 numerical digits.');
       return;
@@ -374,11 +370,20 @@ export default function Settings() {
       return;
     }
 
-    dispatch({ type: 'CHANGE_PIN', newPin: newPinInput });
-    setCurrentPinInput('');
-    setNewPinInput('');
-    setConfirmPinInput('');
-    setToastMessage('6-digit Access PIN changed successfully');
+    try {
+      const res = await api.changePin(currentPinInput, newPinInput);
+      if (res.success) {
+        dispatch({ type: 'CHANGE_PIN', newPin: newPinInput });
+        setCurrentPinInput('');
+        setNewPinInput('');
+        setConfirmPinInput('');
+        setToastMessage('6-digit Access PIN changed successfully');
+      } else {
+        setPinError(res.message || 'Failed to update PIN');
+      }
+    } catch (err: any) {
+      setPinError(err.message || 'Current PIN is incorrect.');
+    }
   };
 
   return (
