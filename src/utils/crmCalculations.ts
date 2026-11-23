@@ -74,7 +74,21 @@ export function formatCurrency(amount: number): string {
 /**
  * Computes revenue chart series directly from canonical deal data.
  */
-export function getRevenueChartData(deals: Deal[], period: 'current_month' | 'year_to_date' | 'yearly' | string = 'current_month') {
+
+export function getContactedLeads(state: any): number {
+  const leads = state.leads || [];
+  return leads.filter((l: any) =>
+    l.pipelineStage === 'contacted' || (l.stageHistory && l.stageHistory.includes('contacted'))
+  ).length;
+}
+
+export function getFollowUpLeads(state: any): number {
+  const leads = state.leads || [];
+  return leads.filter((l: any) =>
+    l.pipelineStage === 'follow_up' || (l.stageHistory && l.stageHistory.includes('follow_up'))
+  ).length;
+}
+s: Deal[], period: 'current_month' | 'year_to_date' | 'yearly' | string = 'current_month') {
   const wonDeals = getWonDeals(deals);
   const now = new Date();
   const currentMonthPrefix = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;

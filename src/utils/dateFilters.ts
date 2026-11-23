@@ -2,7 +2,8 @@ import type { Lead, Appointment, Deal, CostEntry } from '@/types';
 
 export type TimePeriod = 'current_month' | 'yearly' | 'year_to_date';
 
-// Anchor demo reference date to November 9, 2026
+// Updated to use real current date instead of demo constant
+export const DEMO_NOW = new Date();
 export const DEMO_NOW = new Date(2026, 10, 9, 23, 59, 59);
 
 export interface DateRange {

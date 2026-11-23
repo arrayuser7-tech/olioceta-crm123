@@ -18,6 +18,10 @@ import type {
   ActivityEvent,
   PipelineStage,
 } from '../types';
+<<<<<<< HEAD
+=======
+
+>>>>>>> 00e570f (Remove demo data, add live footer metrics (contacts & follow‑ups) and replace static dates)
 import { api, getAuthToken, removeAuthToken } from '../api/client';
 
 // ─── State shape ───
@@ -165,7 +169,9 @@ export function CRMProvider({ children }: { children: ReactNode }) {
         api.getCalls().catch(() => []),
         api.getAutomations().catch(() => []),
         api.getCampaigns().catch(() => []),
-        api.getCosts().catch(() => []),
+        
+        api.getCalls().catch(() => []),
+
         api.getActivities().catch(() => []),
         // If the settings request fails we just keep the empty object
         api.getSettings().catch(() => ({} as BusinessSettings)),
