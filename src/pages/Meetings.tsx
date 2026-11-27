@@ -21,7 +21,6 @@ import {
   XCircle,
   CalendarDays,
   List as ListIcon,
-  BellRing,
   Search,
   UserPlus,
   AlertCircle,
@@ -1152,27 +1151,6 @@ export default function Meetings() {
                 <p>{selectedApt.outcome}</p>
               </div>
             )}
-
-            {/* Reminder History */}
-            <div className="border border-[#E8ECE8] rounded-lg p-3">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#737B75] block mb-2 flex items-center gap-1.5">
-                <BellRing size={13} className="text-[#087F5B]" />
-                Automated Notification Telemetry
-              </span>
-              <div className="space-y-1.5 text-xs text-[#737B75]">
-                {selectedApt.reminders && selectedApt.reminders.length > 0 ? (
-                  selectedApt.reminders.map((rem, i) => (
-                    <div key={i} className="flex justify-between items-center py-0.5">
-                      <span>{rem.method} Reminder</span>
-                      <span className="text-[11px] text-[#9AA19B]">{rem.date.replace('T', ' ')}</span>
-                      <span className="badge bg-[#F5F6F4] text-[#737B75] text-[10px]">{rem.status}</span>
-                    </div>
-                  ))
-                ) : (
-                  <p className="text-xs text-[#9AA19B] italic">No automated reminders logged.</p>
-                )}
-              </div>
-            </div>
 
             {/* Actions */}
             <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[#EDF0ED]">
