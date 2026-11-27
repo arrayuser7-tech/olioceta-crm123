@@ -15,7 +15,7 @@ import type { Lead, Appointment, LeadTemperature, AppointmentStatus } from '@/ty
 import { useCRM } from '@/context/CRMContext';
 import {
   getTotalWonRevenue, getWonDeals, getPendingPipelineValue,
-  getConversionRate, getRevenueChartData,
+  getConversionRate, getRevenueChartData, getContactedLeads, getFollowUpLeads,
 } from '@/utils/crmCalculations';
 
 // ─── Design Tokens ───
@@ -199,6 +199,29 @@ export default function Overview() {
   const totalExpenses = useMemo(() => state.costs.reduce((sum, c) => sum + (c.amount || 0), 0), [state.costs]);
   const conversionRate = useMemo(() => getConversionRate(wonDeals.length, state.leads.length), [wonDeals.length, state.leads.length]);
 
+  const callsHandledCount = state.calls.length;
+  const contactedCount = useMemo(() => getContactedLeads(state.leads), [state.leads]);
+  const followUpCount = useMemo(() => getFollowUpLeads(state.leads), [state.leads]);
+  const missedRecoveredCount = useMemo(() => {
+    const missedOutcomes = new Set(['no_answer', 'voicemail', 'busy']);
+    const missedLeadIds = new Set(
+      state.calls.filter(c => missedOutcomes.has(c.outcome)).map(c => c.leadId)
+    );
+    if (missedLeadIds.size === 0) return 0;
+    return state.leads.filter(l => missedLeadIds.has(l.id) && l.pipelineStage !== 'leads').length;
+  }, [state.calls, state.leads]);
+  const exceptionsCount = useMemo(() => {
+    const autoFails = state.automations.reduce((sum, a) => sum + (a.failedExecutions || 0), 0);
+    const callFails = state.calls.filter(c => c.outcome === 'failed').length;
+    return autoFails + callFails;
+  }, [state.automations, state.calls]);
+
+  const now = new Date();
+  const currentMonthLabel = now.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+  const priorMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const priorMonthLabel = priorMonthDate.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+  const currentYearLabel = now.getFullYear();
+
   const revenueData = useMemo(() => getRevenueChartData(state.deals, dateRange), [state.deals, dateRange]);
   const costsData = useMemo(() => {
     if (state.costs && state.costs.length > 0) {
@@ -329,10 +352,10 @@ export default function Overview() {
               onChange={e => setDateRange(e.target.value)}
               className="text-xs font-medium text-[#171C19] bg-white border border-[#E8ECE8] rounded-lg px-3 py-1.5 pr-7 appearance-none cursor-pointer focus:outline-none focus:border-[#087F5B] transition-colors"
             >
-              <option value="current_month">Current Month (Nov 2026)</option>
-              <option value="prior_month">Prior Month (Oct 2026)</option>
+              <option value="current_month">Current Month ({currentMonthLabel})</option>
+              <option value="prior_month">Prior Month ({priorMonthLabel})</option>
               <option value="last_quarter">Last 90 Days</option>
-              <option value="year_to_date">Year to Date (2026)</option>
+              <option value="year_to_date">Year to Date ({currentYearLabel})</option>
             </select>
             <ChevronDown size={13} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#737B75] pointer-events-none" />
           </div>
@@ -979,34 +1002,34 @@ export default function Overview() {
               <span className="text-[10px] font-semibold uppercase tracking-wider text-[#737B75] group-hover:text-[#087F5B] transition-colors">Calls Handled</span>
               <ArrowUpRight size={12} className="text-[#9AA19B] group-hover:text-[#087F5B] transition-colors" />
             </div>
-            <p className="text-xl font-semibold font-mono text-[#171C19] mt-0.5">10</p>
+            <p className="text-xl font-semibold font-mono text-[#171C19] mt-0.5">{callsHandledCount}</p>
             <span className="text-[10px] text-[#737B75]">Inbound & Outbound</span>
           </div>
 
           <div
-            onClick={() => navigate('/automation')}
+            onClick={() => navigate('/pipeline')}
             className="p-3 rounded-lg bg-[#F5F6F4] border border-[#E8ECE8] hover:border-[#087F5B] hover:bg-white hover:shadow-xs transition-all cursor-pointer group"
-            title="Click to view Automated Messaging"
+            title="Click to view Contacted in Pipeline"
           >
             <div className="flex items-center justify-between">
               <span className="text-[10px] font-semibold uppercase tracking-wider text-[#737B75] group-hover:text-[#087F5B] transition-colors">Messages Sent</span>
               <ArrowUpRight size={12} className="text-[#9AA19B] group-hover:text-[#087F5B] transition-colors" />
             </div>
-            <p className="text-xl font-semibold font-mono text-[#171C19] mt-0.5">15</p>
-            <span className="text-[10px] text-[#737B75]">WhatsApp & SMS</span>
+            <p className="text-xl font-semibold font-mono text-[#171C19] mt-0.5">{contactedCount}</p>
+            <span className="text-[10px] text-[#737B75]">Contacted in pipeline</span>
           </div>
 
           <div
-            onClick={() => navigate('/automation')}
+            onClick={() => navigate('/pipeline')}
             className="p-3 rounded-lg bg-[#F5F6F4] border border-[#E8ECE8] hover:border-[#16865D] hover:bg-white hover:shadow-xs transition-all cursor-pointer group"
-            title="Click to view Follow-up Workflows"
+            title="Click to view Follow-ups in Pipeline"
           >
             <div className="flex items-center justify-between">
               <span className="text-[10px] font-semibold uppercase tracking-wider text-[#737B75] group-hover:text-[#16865D] transition-colors">Follow-ups Done</span>
               <ArrowUpRight size={12} className="text-[#9AA19B] group-hover:text-[#16865D] transition-colors" />
             </div>
-            <p className="text-xl font-semibold font-mono text-[#16865D] mt-0.5">8</p>
-            <span className="text-[10px] text-[#737B75]">Automated nurture</span>
+            <p className="text-xl font-semibold font-mono text-[#16865D] mt-0.5">{followUpCount}</p>
+            <span className="text-[10px] text-[#737B75]">Pipeline follow-ups</span>
           </div>
 
           <div
@@ -1018,7 +1041,7 @@ export default function Overview() {
               <span className="text-[10px] font-semibold uppercase tracking-wider text-[#737B75] group-hover:text-[#087F5B] transition-colors">Missed Recovered</span>
               <ArrowUpRight size={12} className="text-[#9AA19B] group-hover:text-[#087F5B] transition-colors" />
             </div>
-            <p className="text-xl font-semibold font-mono text-[#171C19] mt-0.5">3</p>
+            <p className="text-xl font-semibold font-mono text-[#171C19] mt-0.5">{missedRecoveredCount}</p>
             <span className="text-[10px] text-[#737B75]">Converted callers</span>
           </div>
 
@@ -1031,7 +1054,7 @@ export default function Overview() {
               <span className="text-[10px] font-semibold uppercase tracking-wider text-[#C44D4D]">Exceptions</span>
               <ArrowUpRight size={12} className="text-[#C44D4D]" />
             </div>
-            <p className="text-xl font-semibold font-mono text-[#C44D4D] mt-0.5">3</p>
+            <p className="text-xl font-semibold font-mono text-[#C44D4D] mt-0.5">{exceptionsCount}</p>
             <span className="text-[10px] text-[#737B75]">Non-deliveries</span>
           </div>
         </div>

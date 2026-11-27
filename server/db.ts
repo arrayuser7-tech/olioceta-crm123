@@ -2,7 +2,6 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import { config } from './config';
-import * as demo from '../src/data/demo-data';
 import type {
   Lead, Appointment, Deal, Call, Conversation, Message,
   Campaign, Automation, CostEntry, BusinessSettings, ActivityEvent,
@@ -57,8 +56,32 @@ if (hasSupabase) {
 // ─── Local In-Memory Store (Dev & Testing Fallback) ───
 const localStore = {
   settings: {
-    ...demo.settings,
-    pinHash: bcrypt.hashSync(demo.settings.pin || '123456', 10),
+    businessName: 'Olioceta CRM',
+    industry: '',
+    phone: '',
+    address: '',
+    timezone: 'UTC',
+    currency: 'USD',
+    pin: '123456',
+    businessHours: {
+      monday: { open: '09:00', close: '17:00', closed: false },
+      tuesday: { open: '09:00', close: '17:00', closed: false },
+      wednesday: { open: '09:00', close: '17:00', closed: false },
+      thursday: { open: '09:00', close: '17:00', closed: false },
+      friday: { open: '09:00', close: '17:00', closed: false },
+      saturday: { open: '09:00', close: '13:00', closed: true },
+      sunday: { open: '09:00', close: '13:00', closed: true },
+    },
+    appointmentDuration: 30,
+    bufferTime: 10,
+    notifications: {
+      newLeads: true,
+      appointments: true,
+      deals: true,
+      failedAutomations: true,
+      dailySummary: false,
+    },
+    pinHash: bcrypt.hashSync('123456', 10),
   },
   apiKeys: [
     {
@@ -99,16 +122,16 @@ const localStore = {
     },
   ] as ApiKeyRecord[],
   apiKeyLogs: [] as ApiKeyLogRecord[],
-  leads: demo.leads.map(l => ({ ...l, isDeleted: false })),
-  appointments: demo.appointments.map(a => ({ ...a, isDeleted: false, address: a.location })),
-  deals: demo.deals.map(d => ({ ...d, isDeleted: false })),
-  calls: [...demo.calls],
-  conversations: [...demo.conversations],
-  messages: demo.conversations.flatMap(c => c.messages || []),
-  campaigns: [...demo.campaigns],
-  automations: [...demo.automations],
-  costs: [...demo.costs],
-  activities: [...demo.activities],
+  leads: [] as Lead[],
+  appointments: [] as Appointment[],
+  deals: [] as Deal[],
+  calls: [] as Call[],
+  conversations: [] as Conversation[],
+  messages: [] as Message[],
+  campaigns: [] as Campaign[],
+  automations: [] as Automation[],
+  costs: [] as CostEntry[],
+  activities: [] as ActivityEvent[],
   outboxEvents: [] as OutboxEvent[],
 };
 

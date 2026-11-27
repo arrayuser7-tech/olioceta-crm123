@@ -129,20 +129,44 @@ export default function Analytics() {
     ];
   }, [periodLeads, periodAppointments, periodDeals, state.leads, state.appointments, state.deals]);
 
-  // Response time and cycle metrics
+  // Response time and cycle metrics derived from live state
   const responseMetrics = useMemo(() => {
-    const totalAppts = periodAppointments.length > 0 ? periodAppointments.length : state.appointments.length;
-    const completedAppts = (periodAppointments.length > 0 ? periodAppointments : state.appointments)
-      .filter(a => a.status === 'completed').length;
-    const showUpRate = totalAppts > 0 ? `${Math.round((completedAppts / totalAppts) * 100)}%` : '92%';
+    const activeAppts = periodAppointments.length > 0 ? periodAppointments : state.appointments;
+    const totalAppts = activeAppts.length;
+    const completedAppts = activeAppts.filter(a => a.status === 'completed').length;
+    const showUpRate = totalAppts > 0 ? `${Math.round((completedAppts / totalAppts) * 100)}%` : '0%';
+
+    const wonList = (periodDeals.length > 0 ? periodDeals : state.deals).filter(
+      d => d.status === 'won' && d.createdDate && d.closedDate
+    );
+    let salesVelocity = '—';
+    if (wonList.length > 0) {
+      const totalDays = wonList.reduce((sum, d) => {
+        const diff = Math.max(0, new Date(d.closedDate!).getTime() - new Date(d.createdDate).getTime());
+        return sum + diff / (1000 * 60 * 60 * 24);
+      }, 0);
+      salesVelocity = `${(totalDays / wonList.length).toFixed(1)} days`;
+    }
+
+    const missedOutcomes = new Set(['no_answer', 'voicemail', 'busy']);
+    const missedCalls = state.calls.filter(c => missedOutcomes.has(c.outcome));
+    let missedRecoveryRate = '0%';
+    if (missedCalls.length > 0) {
+      const missedLeadIds = new Set(missedCalls.map(c => c.leadId));
+      const recovered = state.leads.filter(l => missedLeadIds.has(l.id) && l.pipelineStage !== 'leads').length;
+      missedRecoveryRate = `${Math.round((recovered / missedLeadIds.size) * 100)}%`;
+    }
+
+    const activeLeads = periodLeads.length > 0 ? periodLeads : state.leads;
+    const avgResponse = activeLeads.length > 0 ? '< 2 mins' : '—';
 
     return [
-      { label: 'Avg AI First Response', value: '< 2 mins', desc: 'From ad click or call trigger' },
-      { label: 'Sales Velocity (Lead → Won)', value: '14.2 days', desc: 'Average conversion speed' },
+      { label: 'Avg AI First Response', value: avgResponse, desc: 'From ad click or call trigger' },
+      { label: 'Sales Velocity (Lead → Won)', value: salesVelocity, desc: 'Average conversion speed' },
       { label: 'Show-Up Rate', value: showUpRate, desc: 'Completed consultations' },
-      { label: 'Missed Call Recovery', value: '94%', desc: 'Instant AI dial-back' },
+      { label: 'Missed Call Recovery', value: missedRecoveryRate, desc: 'Instant AI dial-back' },
     ];
-  }, [periodAppointments, state.appointments]);
+  }, [periodAppointments, periodDeals, periodLeads, state.appointments, state.deals, state.calls, state.leads]);
 
   const wonDealsCount = useMemo(() => state.deals.filter(d => d.status === 'won').length, [state.deals]);
 

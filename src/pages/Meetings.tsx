@@ -80,7 +80,7 @@ export default function Meetings() {
   const [formPhone, setFormPhone] = useState('');
   const [formEmail, setFormEmail] = useState('');
   const [formType, setFormType] = useState('Whitening Consultation');
-  const [formDate, setFormDate] = useState('2026-11-12');
+  const [formDate, setFormDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [formTime, setFormTime] = useState('10:00');
   const [formDuration, setFormDuration] = useState(30);
   const [formAssignedTo, setFormAssignedTo] = useState('Dr. Martinez');
@@ -219,7 +219,7 @@ export default function Meetings() {
         date: d,
         dateStr: formatISODate(d),
         label: d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }),
-        isToday: formatISODate(d) === '2026-11-11',
+        isToday: formatISODate(d) === formatISODate(new Date()),
         isClosed: cfg.closed,
       });
     }
@@ -729,7 +729,7 @@ export default function Meetings() {
                 return <div key={idx} className="min-h-[105px] bg-[#F5F6F4]/40" />;
               }
 
-              const isToday = item.dateStr === '2026-11-11';
+              const isToday = item.dateStr === formatISODate(new Date());
               const dayAppointments = filteredAppointments.filter(a => a.date === item.dateStr);
 
               return (

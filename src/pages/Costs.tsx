@@ -119,28 +119,62 @@ export default function Costs() {
     return state.costs.filter(c => c.category !== 'Advertising');
   }, [state.costs]);
 
+  // Dynamic month helpers
+  const monthHelper = useMemo(() => {
+    const now = new Date();
+    const getMonthKey = (offset: number) => {
+      const d = new Date(now.getFullYear(), now.getMonth() + offset, 1);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    };
+    const getMonthLabel = (offset: number) => {
+      const d = new Date(now.getFullYear(), now.getMonth() + offset, 1);
+      return d.toLocaleDateString('en-US', { month: 'short' });
+    };
+    const currentYear = String(now.getFullYear());
+    const currentMonthKey = getMonthKey(0);
+    const prevMonthKey = getMonthKey(-1);
+    const last3Keys = [getMonthKey(-2), getMonthKey(-1), getMonthKey(0)];
+    const last6Keys = [getMonthKey(-5), getMonthKey(-4), getMonthKey(-3), getMonthKey(-2), getMonthKey(-1), getMonthKey(0)];
+    const last6Labels: Record<string, string> = {};
+    for (let i = -5; i <= 0; i++) {
+      last6Labels[getMonthKey(i)] = getMonthLabel(i);
+    }
+    return {
+      currentYear,
+      currentMonthKey,
+      prevMonthKey,
+      last3Keys,
+      last6Keys,
+      last6Labels,
+      currentMonthText: `${getMonthLabel(0)} ${currentYear}`,
+      prevMonthText: `${getMonthLabel(-1)} ${new Date(now.getFullYear(), now.getMonth() - 1, 1).getFullYear()}`,
+      last3Text: `${getMonthLabel(-2)} - ${getMonthLabel(0)} ${currentYear}`,
+      last6Text: `${getMonthLabel(-5)} - ${getMonthLabel(0)} ${currentYear}`,
+    };
+  }, []);
+
   // Filter costs by selected date range
   const periodCosts = useMemo(() => {
     return operationalCosts.filter(c => {
       if (!c.date) return false;
       if (dateFilter === 'current_month') {
-        return c.date.startsWith('2026-11');
+        return c.date.startsWith(monthHelper.currentMonthKey);
       }
       if (dateFilter === 'previous_month') {
-        return c.date.startsWith('2026-10');
+        return c.date.startsWith(monthHelper.prevMonthKey);
       }
       if (dateFilter === 'last_3_months') {
-        return ['2026-09', '2026-10', '2026-11'].some(m => c.date.startsWith(m));
+        return monthHelper.last3Keys.some(m => c.date.startsWith(m));
       }
       if (dateFilter === 'last_6_months') {
-        return ['2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11'].some(m => c.date.startsWith(m));
+        return monthHelper.last6Keys.some(m => c.date.startsWith(m));
       }
       if (dateFilter === 'year_to_date') {
-        return c.date.startsWith('2026');
+        return c.date.startsWith(monthHelper.currentYear);
       }
       return true; // 'all'
     });
-  }, [operationalCosts, dateFilter]);
+  }, [operationalCosts, dateFilter, monthHelper]);
 
   // ─── Key Metrics Calculations ───
   const totalOperationalCostUSD = useMemo(() => {
@@ -250,15 +284,8 @@ export default function Costs() {
 
   // ─── Monthly History Chart Data (Derived from operational ledger) ───
   const monthlyOperationalHistory = useMemo(() => {
-    const months = ['2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11'];
-    const monthLabels: Record<string, string> = {
-      '2026-06': 'Jun',
-      '2026-07': 'Jul',
-      '2026-08': 'Aug',
-      '2026-09': 'Sep',
-      '2026-10': 'Oct',
-      '2026-11': 'Nov',
-    };
+    const months = monthHelper.last6Keys;
+    const monthLabels = monthHelper.last6Labels;
 
     return months.map(m => {
       const records = operationalCosts.filter(c => c.date.startsWith(m));
@@ -388,11 +415,11 @@ export default function Costs() {
               onChange={e => setDateFilter(e.target.value as DateFilterKey)}
               className="text-xs font-semibold text-[#171C19] bg-white border border-[#E8ECE8] rounded-lg px-3 py-1.5 appearance-none cursor-pointer focus:outline-none focus:border-[#087F5B] transition-colors pr-7 shadow-2xs"
             >
-              <option value="current_month">Current Month (Nov 2026)</option>
-              <option value="previous_month">Previous Month (Oct 2026)</option>
-              <option value="last_3_months">Last 3 Months (Sep - Nov 2026)</option>
-              <option value="last_6_months">Last 6 Months (Jun - Nov 2026)</option>
-              <option value="year_to_date">Year to Date (2026)</option>
+              <option value="current_month">Current Month ({monthHelper.currentMonthText})</option>
+              <option value="previous_month">Previous Month ({monthHelper.prevMonthText})</option>
+              <option value="last_3_months">Last 3 Months ({monthHelper.last3Text})</option>
+              <option value="last_6_months">Last 6 Months ({monthHelper.last6Text})</option>
+              <option value="year_to_date">Year to Date ({monthHelper.currentYear})</option>
               <option value="all">All Available Records</option>
             </select>
           </div>

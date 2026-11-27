@@ -74,21 +74,7 @@ export function formatCurrency(amount: number): string {
 /**
  * Computes revenue chart series directly from canonical deal data.
  */
-
-export function getContactedLeads(state: any): number {
-  const leads = state.leads || [];
-  return leads.filter((l: any) =>
-    l.pipelineStage === 'contacted' || (l.stageHistory && l.stageHistory.includes('contacted'))
-  ).length;
-}
-
-export function getFollowUpLeads(state: any): number {
-  const leads = state.leads || [];
-  return leads.filter((l: any) =>
-    l.pipelineStage === 'follow_up' || (l.stageHistory && l.stageHistory.includes('follow_up'))
-  ).length;
-}
-s: Deal[], period: 'current_month' | 'year_to_date' | 'yearly' | string = 'current_month') {
+export function getRevenueChartData(deals: Deal[], period: 'current_month' | 'year_to_date' | 'yearly' | string = 'current_month') {
   const wonDeals = getWonDeals(deals);
   const now = new Date();
   const currentMonthPrefix = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
@@ -141,4 +127,22 @@ s: Deal[], period: 'current_month' | 'year_to_date' | 'yearly' | string = 'curre
     month: m,
     contractValue: monthMap[m],
   }));
+}
+
+/**
+ * Counts leads that are in or have passed through the 'contacted' pipeline stage.
+ */
+export function getContactedLeads(leads: Lead[]): number {
+  return leads.filter(
+    l => l.pipelineStage === 'contacted' || (Array.isArray(l.stageHistory) && l.stageHistory.includes('contacted'))
+  ).length;
+}
+
+/**
+ * Counts leads that are in or have passed through the 'follow_up' pipeline stage.
+ */
+export function getFollowUpLeads(leads: Lead[]): number {
+  return leads.filter(
+    l => l.pipelineStage === 'follow_up' || (Array.isArray(l.stageHistory) && l.stageHistory.includes('follow_up'))
+  ).length;
 }

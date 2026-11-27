@@ -18,10 +18,7 @@ import type {
   ActivityEvent,
   PipelineStage,
 } from '../types';
-<<<<<<< HEAD
-=======
 
->>>>>>> 00e570f (Remove demo data, add live footer metrics (contacts & follow‑ups) and replace static dates)
 import { api, getAuthToken, removeAuthToken } from '../api/client';
 
 // ─── State shape ───
@@ -63,6 +60,34 @@ export type CRMAction =
   | { type: 'UPDATE_SETTINGS'; settings: Partial<BusinessSettings> }
   | { type: 'CHANGE_PIN'; newPin: string };
 
+const defaultSettings: BusinessSettings = {
+  businessName: 'Olioceta CRM',
+  industry: '',
+  phone: '',
+  address: '',
+  timezone: 'UTC',
+  currency: 'USD',
+  pin: '',
+  businessHours: {
+    monday: { open: '09:00', close: '17:00', closed: false },
+    tuesday: { open: '09:00', close: '17:00', closed: false },
+    wednesday: { open: '09:00', close: '17:00', closed: false },
+    thursday: { open: '09:00', close: '17:00', closed: false },
+    friday: { open: '09:00', close: '17:00', closed: false },
+    saturday: { open: '09:00', close: '13:00', closed: true },
+    sunday: { open: '09:00', close: '13:00', closed: true },
+  },
+  appointmentDuration: 30,
+  bufferTime: 10,
+  notifications: {
+    newLeads: true,
+    appointments: true,
+    deals: true,
+    failedAutomations: true,
+    dailySummary: false,
+  },
+};
+
 const initialState: CRMState = {
   isAuthenticated: Boolean(getAuthToken()),
   isLoading: true,
@@ -76,8 +101,7 @@ const initialState: CRMState = {
   automations: [],
   costs: [],
   activities: [],
-  // No static demo data – start empty
-  settings: {} as BusinessSettings,
+  settings: defaultSettings,
 };
 
 function crmReducer(state: CRMState, action: CRMAction): CRMState {
@@ -169,12 +193,9 @@ export function CRMProvider({ children }: { children: ReactNode }) {
         api.getCalls().catch(() => []),
         api.getAutomations().catch(() => []),
         api.getCampaigns().catch(() => []),
-        
-        api.getCalls().catch(() => []),
-
+        api.getCosts().catch(() => []),
         api.getActivities().catch(() => []),
-        // If the settings request fails we just keep the empty object
-        api.getSettings().catch(() => ({} as BusinessSettings)),
+        api.getSettings().catch(() => defaultSettings),
       ]);
 
       rawDispatch({
