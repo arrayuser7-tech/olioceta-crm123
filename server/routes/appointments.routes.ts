@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { db } from '../db';
 import { requireAnyAuth, type AuthenticatedRequest } from '../middleware/auth';
 import { buildOutboxEvent, outboxDispatcher } from '../services/outbox.service';
-import type { Appointment, ActivityEvent, AppointmentStatus } from '../../src/types';
+import type { Appointment, ActivityEvent, AppointmentStatus, Lead } from '../../src/types';
 
 const router = Router();
 
@@ -42,9 +42,68 @@ router.post('/appointments', requireAnyAuth(['appointments:write']), async (req:
 
   try {
     const now = new Date().toISOString();
+
+    // ─── Resolve or create lead ───
+    let resolvedLeadId = body.leadId || '';
+    if (resolvedLeadId) {
+      // Caller supplied a leadId — verify it actually exists
+      const leads = await db.getLeads(true);
+      const existingLead = leads.find(l => l.id === resolvedLeadId);
+      if (!existingLead) {
+        // Try matching by phone number as a fallback
+        const phoneMatch = body.customerPhone || body.phone;
+        const byPhone = phoneMatch ? leads.find(l => l.phone === phoneMatch) : null;
+        if (byPhone) {
+          resolvedLeadId = byPhone.id;
+        } else {
+          return res.status(400).json({
+            error: 'Invalid leadId',
+            message: `Lead "${resolvedLeadId}" does not exist. Remove leadId to auto-create a lead, or provide a valid one.`,
+          });
+        }
+      }
+    } else {
+      // No leadId supplied — try to find by phone, then by name+email, else create a new lead
+      const phone = body.customerPhone || body.phone || '';
+      const email = body.customerEmail || body.email || '';
+      const name = body.customerName.trim();
+
+      const leads = await db.getLeads(true);
+      let matched = phone ? leads.find(l => l.phone === phone) : null;
+      if (!matched && email) {
+        matched = leads.find(l => l.email && l.email.toLowerCase() === email.toLowerCase());
+      }
+
+      if (matched) {
+        resolvedLeadId = matched.id;
+      } else {
+        // Auto-create a new lead
+        const newLead: Lead = {
+          id: `lead-${Date.now()}`,
+          name,
+          phone,
+          email: email || `${name.toLowerCase().replace(/\s+/g, '.')}@placeholder.com`,
+          source: 'api',
+          status: 'new',
+          temperature: 'warm',
+          pipelineStage: 'meeting_booked',
+          stageHistory: ['leads', 'meeting_booked'],
+          dateReceived: now,
+          lastActivity: now,
+          customerIntent: body.type || 'General Consultation',
+          aiSummary: `Auto-created lead from appointment booking.`,
+          notes: [],
+          firstTouchSource: 'api',
+          lastTouchSource: 'api',
+        };
+        await db.insertLead(newLead);
+        resolvedLeadId = newLead.id;
+      }
+    }
+
     const newAppointment: Appointment = {
       id: body.id || `apt-${Date.now()}`,
-      leadId: body.leadId || '',
+      leadId: resolvedLeadId,
       customerName: body.customerName.trim(),
       customerPhone: body.customerPhone || body.phone,
       customerEmail: body.customerEmail || body.email,
