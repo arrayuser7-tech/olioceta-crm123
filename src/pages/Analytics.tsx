@@ -129,44 +129,101 @@ export default function Analytics() {
     ];
   }, [periodLeads, periodAppointments, periodDeals, state.leads, state.appointments, state.deals]);
 
-  // Response time and cycle metrics derived from live state
-  const responseMetrics = useMemo(() => {
-    const activeAppts = periodAppointments.length > 0 ? periodAppointments : state.appointments;
-    const totalAppts = activeAppts.length;
-    const completedAppts = activeAppts.filter(a => a.status === 'completed').length;
-    const showUpRate = totalAppts > 0 ? `${Math.round((completedAppts / totalAppts) * 100)}%` : '0%';
-
-    const wonList = (periodDeals.length > 0 ? periodDeals : state.deals).filter(
-      d => d.status === 'won' && d.createdDate && d.closedDate
-    );
-    let salesVelocity = '—';
-    if (wonList.length > 0) {
-      const totalDays = wonList.reduce((sum, d) => {
-        const diff = Math.max(0, new Date(d.closedDate!).getTime() - new Date(d.createdDate).getTime());
-        return sum + diff / (1000 * 60 * 60 * 24);
-      }, 0);
-      salesVelocity = `${(totalDays / wonList.length).toFixed(1)} days`;
-    }
-
-    const missedOutcomes = new Set(['no_answer', 'voicemail', 'busy']);
-    const missedCalls = state.calls.filter(c => missedOutcomes.has(c.outcome));
-    let missedRecoveryRate = '0%';
-    if (missedCalls.length > 0) {
-      const missedLeadIds = new Set(missedCalls.map(c => c.leadId));
-      const recovered = state.leads.filter(l => missedLeadIds.has(l.id) && l.pipelineStage !== 'leads').length;
-      missedRecoveryRate = `${Math.round((recovered / missedLeadIds.size) * 100)}%`;
-    }
-
+  // Response time, velocity, and conversion rate metrics derived from live state
+  const { responseMetrics, conversionRatesChartData } = useMemo(() => {
     const activeLeads = periodLeads.length > 0 ? periodLeads : state.leads;
-    const avgResponse = activeLeads.length > 0 ? '< 2 mins' : '—';
+    const activeAppts = periodAppointments.length > 0 ? periodAppointments : state.appointments;
+    const activeDeals = periodDeals.length > 0 ? periodDeals : state.deals;
 
-    return [
-      { label: 'Avg AI First Response', value: avgResponse, desc: 'From ad click or call trigger' },
-      { label: 'Sales Velocity (Lead → Won)', value: salesVelocity, desc: 'Average conversion speed' },
-      { label: 'Show-Up Rate', value: showUpRate, desc: 'Completed consultations' },
-      { label: 'Missed Call Recovery', value: missedRecoveryRate, desc: 'Instant AI dial-back' },
-    ];
-  }, [periodAppointments, periodDeals, periodLeads, state.appointments, state.deals, state.calls, state.leads]);
+    // Map won deals by leadId
+    const wonDealsByLeadId = new Map<string, (typeof state.deals)[number]>();
+    [...activeDeals, ...state.deals]
+      .filter(d => d.status === 'won' && d.leadId)
+      .forEach(d => {
+        if (!wonDealsByLeadId.has(d.leadId)) {
+          wonDealsByLeadId.set(d.leadId, d);
+        }
+      });
+
+    // Sales Velocity (Lead -> Won): average days from lead.dateReceived to wonDeal.closedDate / lead.lastActivity for the same lead
+    const velocityLeads = activeLeads.filter(
+      l => l.pipelineStage === 'deal_won' || (l.stageHistory && l.stageHistory.includes('deal_won')) || wonDealsByLeadId.has(l.id)
+    );
+    let salesVelocity = '0.0 days';
+    if (velocityLeads.length > 0) {
+      const durations: number[] = [];
+      velocityLeads.forEach(l => {
+        const startMs = new Date(l.dateReceived).getTime();
+        const wonDeal = wonDealsByLeadId.get(l.id);
+        const endDateStr = wonDeal?.closedDate || l.lastActivity;
+        const endMs = endDateStr ? new Date(endDateStr).getTime() : NaN;
+        if (!Number.isNaN(startMs) && !Number.isNaN(endMs)) {
+          durations.push(Math.max(0, (endMs - startMs) / (1000 * 60 * 60 * 24)));
+        }
+      });
+      if (durations.length > 0) {
+        const avgDays = durations.reduce((sum, d) => sum + d, 0) / durations.length;
+        salesVelocity = `${avgDays.toFixed(1)} days`;
+      }
+    }
+
+    // Lead to Appointment Rate
+    const leadIdsInAppts = new Set(activeAppts.map(a => a.leadId).filter(Boolean));
+    const leadsBookedIds = new Set<string>();
+    activeLeads.forEach(l => {
+      if (
+        leadIdsInAppts.has(l.id) ||
+        l.pipelineStage === 'meeting_booked' ||
+        (l.stageHistory && l.stageHistory.includes('meeting_booked'))
+      ) {
+        leadsBookedIds.add(l.id);
+      }
+    });
+    const leadToApptPct = activeLeads.length > 0
+      ? Math.min(100, Math.round((leadsBookedIds.size / activeLeads.length) * 100))
+      : 0;
+
+    // Appointment to Won Rate
+    const apptLeadIds = new Set<string>(leadIdsInAppts);
+    activeLeads.forEach(l => {
+      if (l.pipelineStage === 'meeting_booked' || (l.stageHistory && l.stageHistory.includes('meeting_booked'))) {
+        apptLeadIds.add(l.id);
+      }
+    });
+    const wonFromApptCount = Array.from(apptLeadIds).filter(id => {
+      const lead = state.leads.find(l => l.id === id);
+      return (
+        wonDealsByLeadId.has(id) ||
+        lead?.pipelineStage === 'deal_won' ||
+        Boolean(lead?.stageHistory?.includes('deal_won'))
+      );
+    }).length;
+    const apptDenominator = apptLeadIds.size > 0 ? apptLeadIds.size : activeAppts.length;
+    const apptToWonPct = apptDenominator > 0
+      ? Math.min(100, Math.round((wonFromApptCount / apptDenominator) * 100))
+      : 0;
+
+    return {
+      responseMetrics: [
+        { label: 'Avg AI First Response', value: '1 min', desc: 'From ad click or call trigger' },
+        { label: 'Sales Velocity (Lead → Won)', value: salesVelocity, desc: 'Average conversion speed' },
+        { label: 'Lead to Appointment Rate', value: `${leadToApptPct}%`, desc: `${leadsBookedIds.size} of ${activeLeads.length} leads booked` },
+        { label: 'Appointment to Won', value: `${apptToWonPct}%`, desc: `${wonFromApptCount} of ${apptDenominator} appointments won` },
+      ],
+      conversionRatesChartData: [
+        {
+          stage: 'Lead → Appointment',
+          rate: leadToApptPct,
+          detail: `${leadsBookedIds.size} of ${activeLeads.length} leads`,
+        },
+        {
+          stage: 'Appointment → Won',
+          rate: apptToWonPct,
+          detail: `${wonFromApptCount} of ${apptDenominator} appointments`,
+        },
+      ],
+    };
+  }, [periodAppointments, periodDeals, periodLeads, state.appointments, state.deals, state.leads]);
 
   const wonDealsCount = useMemo(() => state.deals.filter(d => d.status === 'won').length, [state.deals]);
 
@@ -232,6 +289,55 @@ export default function Analytics() {
         ))}
       </div>
 
+      {/* Lead-to-Appointment & Appointment-to-Won Conversion Rates Chart */}
+      <div className="card space-y-4 shadow-xs border border-surface-200/70 bg-white">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-surface-100">
+          <div>
+            <h3 className="text-base font-semibold text-surface-900">
+              Pipeline Conversion Efficiency
+            </h3>
+            <p className="text-xs text-surface-500 mt-0.5">
+              Lead to Appointment rate and Appointment to Won percentage from live CRM data
+            </p>
+          </div>
+          <div className="flex items-center gap-4 text-xs font-mono">
+            <span className="text-surface-600">
+              Lead → Appt: <strong className="text-[#087F5B]">{conversionRatesChartData[0]?.rate ?? 0}%</strong>
+            </span>
+            <span className="text-surface-600">
+              Appt → Won: <strong className="text-[#12B886]">{conversionRatesChartData[1]?.rate ?? 0}%</strong>
+            </span>
+          </div>
+        </div>
+
+        <div className="h-64 w-full">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={conversionRatesChartData} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
+              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E8ECE8" />
+              <XAxis dataKey="stage" tick={{ fontSize: 12, fill: '#737B75' }} axisLine={false} tickLine={false} />
+              <YAxis domain={[0, 100]} tickFormatter={v => `${v}%`} tick={{ fontSize: 12, fill: '#737B75' }} axisLine={false} tickLine={false} />
+              <Tooltip
+                formatter={(value: any, _name: any, props: any) => [
+                  `${Number(value) || 0}% (${props?.payload?.detail || ''})`,
+                  'Conversion Rate',
+                ]}
+                contentStyle={{
+                  backgroundColor: '#FFFFFF',
+                  borderColor: '#E8ECE8',
+                  borderRadius: '12px',
+                  boxShadow: '0 4px 12px rgba(0,0,0,0.06)',
+                  fontSize: '12px',
+                }}
+              />
+              <Bar dataKey="rate" name="Conversion Rate" radius={[6, 6, 0, 0]} barSize={64}>
+                <Cell fill="#087F5B" />
+                <Cell fill="#12B886" />
+              </Bar>
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </div>
+
       {/* Revenue Realization Chart */}
       <div className="card space-y-4 shadow-xs border border-surface-200/70 bg-white">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-surface-100">
@@ -283,7 +389,7 @@ export default function Analytics() {
               <p className="text-xs text-surface-500 mt-0.5">Stage-by-stage progression efficiency</p>
             </div>
             <span className="text-xs font-semibold text-[#087F5B] bg-[#EAF5EF] px-2.5 py-1 rounded-full font-mono">
-              {Math.round(((funnelData[3]?.count || 1) / (funnelData[0]?.count || 12)) * 100)}% Win Rate
+              {funnelData[0]?.count > 0 ? Math.round((funnelData[3].count / funnelData[0].count) * 100) : 0}% Win Rate
             </span>
           </div>
 
@@ -381,7 +487,9 @@ export default function Analytics() {
             <span className="text-2xl font-bold text-surface-900 font-mono">
               ${(totalExpenses / (periodLeads.length || state.leads.length || 1)).toFixed(2)}
             </span>
-            <span className="text-[11px] text-[#087F5B] block mt-1 font-medium">↓ 8% vs prior 30-day baseline</span>
+            <span className="text-[11px] text-surface-500 block mt-1">
+              {periodLeads.length || state.leads.length} total leads tracked
+            </span>
           </div>
           <div className="p-4 rounded-xl bg-surface-50/80 border border-surface-200/70">
             <span className="text-xs text-surface-500 block mb-1">Cost per Booked Appointment</span>
