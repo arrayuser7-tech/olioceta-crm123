@@ -25,6 +25,7 @@ import {
   Volume2,
 } from 'lucide-react';
 import type { Call, CallOutcome } from '@/types';
+import { playSound } from '@/services/audio/AudioManager';
 
 function formatDuration(seconds: number): string {
   if (seconds === 0) return '0s';
@@ -97,6 +98,7 @@ export default function Calls() {
     // Allows owner to adjust AI classification
     call.outcome = newOutcome;
     setSelectedCall({ ...call });
+    playSound('calls.logSaved');
     setToastMessage(`Call outcome updated to ${newOutcome}`);
   };
 
@@ -190,7 +192,10 @@ export default function Calls() {
           {/* Direction Pill Selector */}
           <div className="inline-flex bg-surface-100 p-0.5 rounded-xl border border-surface-200/60 text-xs font-medium">
             <button
-              onClick={() => setDirectionFilter('all')}
+              onClick={() => {
+                if (directionFilter !== 'all') playSound('interface.tabSelect');
+                setDirectionFilter('all');
+              }}
               className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
                 directionFilter === 'all'
                   ? 'bg-white text-surface-900 shadow-xs font-semibold'
@@ -200,7 +205,10 @@ export default function Calls() {
               All Calls ({state.calls.length})
             </button>
             <button
-              onClick={() => setDirectionFilter('inbound')}
+              onClick={() => {
+                if (directionFilter !== 'inbound') playSound('interface.tabSelect');
+                setDirectionFilter('inbound');
+              }}
               className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer flex items-center gap-1.5 ${
                 directionFilter === 'inbound'
                   ? 'bg-white text-surface-900 shadow-xs font-semibold'
@@ -211,7 +219,10 @@ export default function Calls() {
               Inbound
             </button>
             <button
-              onClick={() => setDirectionFilter('outbound')}
+              onClick={() => {
+                if (directionFilter !== 'outbound') playSound('interface.tabSelect');
+                setDirectionFilter('outbound');
+              }}
               className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer flex items-center gap-1.5 ${
                 directionFilter === 'outbound'
                   ? 'bg-white text-surface-900 shadow-xs font-semibold'
@@ -228,7 +239,10 @@ export default function Calls() {
             <Filter size={13} className="text-surface-400" />
             <select
               value={outcomeFilter}
-              onChange={e => setOutcomeFilter(e.target.value)}
+              onChange={e => {
+                setOutcomeFilter(e.target.value);
+                playSound('charts.filter');
+              }}
               className="bg-surface-50 border border-surface-200 text-surface-800 text-xs rounded-xl px-2.5 py-1.5 focus:outline-none focus:ring-1 focus:ring-[#087F5B] cursor-pointer"
             >
               <option value="all">All Outcomes</option>
@@ -409,7 +423,11 @@ export default function Calls() {
               <div className="p-4 rounded-xl bg-surface-900 text-white flex items-center justify-between gap-4">
                 <div className="flex items-center gap-3">
                   <button
-                    onClick={() => setIsPlayingRecording(!isPlayingRecording)}
+                    onClick={() => {
+                      const nextPlaying = !isPlayingRecording;
+                      setIsPlayingRecording(nextPlaying);
+                      playSound(nextPlaying ? 'calls.play' : 'calls.ended');
+                    }}
                     className="w-10 h-10 rounded-full bg-[#087F5B] hover:bg-[#099268] flex items-center justify-center transition-transform active:scale-95 cursor-pointer text-white"
                   >
                     {isPlayingRecording ? <Pause size={18} /> : <Play size={18} className="ml-0.5" />}

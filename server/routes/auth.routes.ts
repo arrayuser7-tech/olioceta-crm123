@@ -7,6 +7,7 @@ import {
   checkPinLockout,
   recordFailedPinAttempt,
   clearPinLockout,
+  getClientIp,
   requireSessionAuth,
   type AuthenticatedRequest,
 } from '../middleware/auth';
@@ -26,22 +27,43 @@ router.get('/branding', async (_req, res) => {
   }
 });
 
+// Public login rate-limit status (so UI countdown survives page refresh)
+router.get('/auth/login-status', (req, res) => {
+  const ip = getClientIp(req);
+  const status = checkPinLockout(ip);
+  return res.json({
+    locked: status.locked,
+    remainingSeconds: status.remainingSeconds,
+    remainingMinutes: status.remainingMinutes,
+    lockedUntil: status.lockedUntil,
+    attemptsRemaining: status.attemptsRemaining,
+    maxAttempts: status.maxAttempts,
+  });
+});
+
 // Login with PIN
 router.post('/auth/login', async (req, res) => {
-  const ip = req.ip || req.socket.remoteAddress || 'unknown';
-  const { pin } = req.body;
+  const ip = getClientIp(req);
 
-  if (!pin || typeof pin !== 'string') {
-    return res.status(400).json({ error: 'PIN Required', message: 'A 6-digit PIN is required.' });
-  }
-
-  // Check lockout
+  // Check lockout before PIN verification
   const lockout = checkPinLockout(ip);
   if (lockout.locked) {
+    res.setHeader('Retry-After', String(lockout.remainingSeconds));
     return res.status(429).json({
-      error: 'Account Temporarily Locked',
-      message: `Too many failed attempts. Try again in ${lockout.remainingMinutes} minutes.`,
+      error: 'Too Many Failed Attempts',
+      message: `Too many failed login attempts. Try again in ${lockout.remainingMinutes} ${lockout.remainingMinutes === 1 ? 'minute' : 'minutes'}.`,
+      locked: true,
+      remainingSeconds: lockout.remainingSeconds,
+      remainingMinutes: lockout.remainingMinutes,
+      lockedUntil: lockout.lockedUntil,
+      attemptsRemaining: 0,
+      maxAttempts: lockout.maxAttempts,
     });
+  }
+
+  const { pin } = req.body;
+  if (!pin || typeof pin !== 'string' || !/^\d{6}$/.test(pin)) {
+    return res.status(400).json({ error: 'PIN Required', message: 'A valid 6-digit PIN is required.' });
   }
 
   try {
@@ -55,10 +77,27 @@ router.post('/auth/login', async (req, res) => {
     }
 
     if (!isMatch) {
-      recordFailedPinAttempt(ip);
+      const status = recordFailedPinAttempt(ip);
+      if (status.locked) {
+        res.setHeader('Retry-After', String(status.remainingSeconds));
+        return res.status(429).json({
+          error: 'Too Many Failed Attempts',
+          message: 'Too many failed login attempts. Locked for 3 minutes.',
+          locked: true,
+          remainingSeconds: status.remainingSeconds,
+          remainingMinutes: status.remainingMinutes,
+          lockedUntil: status.lockedUntil,
+          attemptsRemaining: 0,
+          maxAttempts: status.maxAttempts,
+        });
+      }
+
       return res.status(401).json({
         error: 'Invalid PIN',
-        message: 'The PIN entered is incorrect.',
+        message: `Incorrect PIN. ${status.attemptsRemaining} ${status.attemptsRemaining === 1 ? 'attempt' : 'attempts'} remaining.`,
+        locked: false,
+        attemptsRemaining: status.attemptsRemaining,
+        maxAttempts: status.maxAttempts,
       });
     }
 

@@ -37,20 +37,38 @@ export function hashKey(rawKey: string): string {
 }
 
 // Check if live Supabase is configured
-const hasSupabase = Boolean(config.supabaseUrl && (config.supabaseServiceKey || config.supabaseAnonKey));
+const isValidUrl = (url: string) => {
+  if (!url || typeof url !== 'string') return false;
+  try {
+    const parsed = new URL(url.trim());
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+};
+
+const hasSupabase = Boolean(
+  config.supabaseUrl &&
+  typeof config.supabaseUrl === 'string' &&
+  config.supabaseUrl.trim() !== '' &&
+  isValidUrl(config.supabaseUrl) &&
+  (config.supabaseServiceKey || config.supabaseAnonKey)
+);
 
 export let supabase: SupabaseClient | null = null;
 if (hasSupabase) {
-  const keyToUse = config.supabaseServiceKey || config.supabaseAnonKey;
-  supabase = createClient(config.supabaseUrl, keyToUse, {
-    auth: { persistSession: false },
-  });
-  console.log(`[Supabase] Initialized client for ${config.supabaseUrl}`);
-} else {
-  if (config.nodeEnv === 'production') {
-    throw new Error('[Database Safety] Production mode requires SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY to be set in environment variables.');
+  try {
+    const keyToUse = config.supabaseServiceKey || config.supabaseAnonKey;
+    supabase = createClient(config.supabaseUrl.trim(), keyToUse.trim(), {
+      auth: { persistSession: false },
+    });
+    console.log(`[Supabase] Initialized client for ${config.supabaseUrl}`);
+  } catch (err) {
+    console.warn('[Supabase] Failed to initialize client, falling back to local store:', err);
+    supabase = null;
   }
-  console.log('[Database] Supabase credentials not set in .env. Running in local development mode with in-memory persistence.');
+} else {
+  console.log('[Database] Supabase credentials not set or invalid in .env. Running in local development mode with in-memory persistence.');
 }
 
 // ─── Local In-Memory Store (Dev & Testing Fallback) ───

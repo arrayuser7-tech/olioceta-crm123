@@ -1,4 +1,5 @@
-import type { Deal, Lead, TimePeriod } from '@/types';
+import type { Deal, Lead } from '@/types';
+import { parseLocalDate } from './dateFilters';
 
 /**
  * Calculates total generated revenue from won deals.
@@ -74,12 +75,15 @@ export function formatCurrency(amount: number): string {
 /**
  * Computes revenue chart series directly from canonical deal data.
  */
-export function getRevenueChartData(deals: Deal[], period: 'current_month' | 'year_to_date' | 'yearly' | string = 'current_month') {
+export function getRevenueChartData(
+  deals: Deal[],
+  period: string = 'current_month',
+  nowInput?: Date,
+) {
   const wonDeals = getWonDeals(deals);
-  const now = new Date();
-  const currentMonthPrefix = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const now = nowInput || new Date();
 
-  if (period === 'current_month') {
+  const buildWeeklySeriesForMonth = (targetYear: number, targetMonth: number) => {
     const weeks = [
       { month: 'Week 1', contractValue: 0 },
       { month: 'Week 2', contractValue: 0 },
@@ -88,26 +92,60 @@ export function getRevenueChartData(deals: Deal[], period: 'current_month' | 'ye
     ];
 
     wonDeals.forEach(d => {
-      const dateStr = d.closedDate || d.createdDate;
-      if (!dateStr || dateStr.startsWith(currentMonthPrefix)) {
-        const day = dateStr ? new Date(dateStr).getDate() : 1;
-        const weekIndex = Math.min(Math.floor((day - 1) / 7), 3);
+      const dt = parseLocalDate(d.closedDate || d.createdDate);
+      if (dt && dt.getFullYear() === targetYear && dt.getMonth() === targetMonth) {
+        const weekIndex = Math.min(Math.floor((dt.getDate() - 1) / 7), 3);
         weeks[weekIndex].contractValue += Number(d.contractValue) || 0;
       }
     });
 
     return weeks;
+  };
+
+  if (period === 'current_month') {
+    return buildWeeklySeriesForMonth(now.getFullYear(), now.getMonth());
   }
 
-  // Group by month for yearly or year_to_date
+  if (period === 'prior_month' || period === 'previous_month') {
+    const priorDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    return buildWeeklySeriesForMonth(priorDate.getFullYear(), priorDate.getMonth());
+  }
+
   const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+  if (period === 'last_quarter' || period === 'last_3_months' || period === 'last_6_months') {
+    const count = period === 'last_6_months' ? 6 : 3;
+    const buckets: { year: number; monthIdx: number; month: string; contractValue: number }[] = [];
+    for (let offset = -(count - 1); offset <= 0; offset++) {
+      const d = new Date(now.getFullYear(), now.getMonth() + offset, 1);
+      buckets.push({
+        year: d.getFullYear(),
+        monthIdx: d.getMonth(),
+        month: monthNames[d.getMonth()],
+        contractValue: 0,
+      });
+    }
+
+    wonDeals.forEach(d => {
+      const dt = parseLocalDate(d.closedDate || d.createdDate);
+      if (!dt) return;
+      const bucket = buckets.find(b => b.year === dt.getFullYear() && b.monthIdx === dt.getMonth());
+      if (bucket) {
+        bucket.contractValue += Number(d.contractValue) || 0;
+      }
+    });
+
+    return buckets.map(({ month, contractValue }) => ({ month, contractValue }));
+  }
+
+  // Group by month for yearly or year_to_date in the current year
+  const currentYear = now.getFullYear();
   const monthMap: Record<string, number> = {};
   monthNames.forEach(m => { monthMap[m] = 0; });
 
   wonDeals.forEach(d => {
-    const dateStr = d.closedDate || d.createdDate;
-    if (dateStr) {
-      const dt = new Date(dateStr);
+    const dt = parseLocalDate(d.closedDate || d.createdDate);
+    if (dt && dt.getFullYear() === currentYear) {
       const mName = monthNames[dt.getMonth()];
       if (mName) {
         monthMap[mName] = (monthMap[mName] || 0) + (Number(d.contractValue) || 0);

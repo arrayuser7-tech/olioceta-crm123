@@ -30,6 +30,8 @@ import {
   getConversionRate,
   formatCurrency as fmt,
 } from '@/utils/crmCalculations';
+import { playSound } from '@/services/audio/AudioManager';
+import { useReactiveNow, filterDealsByPeriod, filterLeadsByPeriod, getDateRange } from '@/utils/dateFilters';
 
 export default function Deals() {
   const { state, dispatch } = useCRM();
@@ -67,26 +69,39 @@ export default function Deals() {
   const [newValueInput, setNewValueInput] = useState<number>(1000);
   const [newAiSummary, setNewAiSummary] = useState('');
 
-  // Canonical calculations directly from centralized state
-  const totalPipelinePotential = useMemo(() => getPendingPipelineValue(state.deals), [state.deals]);
-  const totalClosedWonRevenue = useMemo(() => getTotalWonRevenue(state.deals), [state.deals]);
-  const wonDeals = useMemo(() => getWonDeals(state.deals), [state.deals]);
+  const now = useReactiveNow();
+
+  // Period-scoped deals & leads when navigated with ?period=...
+  const periodScopedDeals = useMemo(() => {
+    if (!periodParam) return state.deals;
+    return filterDealsByPeriod(state.deals, periodParam, now);
+  }, [state.deals, periodParam, now]);
+
+  const periodScopedLeads = useMemo(() => {
+    if (!periodParam) return state.leads;
+    return filterLeadsByPeriod(state.leads, periodParam, now);
+  }, [state.leads, periodParam, now]);
+
+  // Canonical calculations directly from centralized state (period-aware)
+  const totalPipelinePotential = useMemo(() => getPendingPipelineValue(periodScopedDeals), [periodScopedDeals]);
+  const totalClosedWonRevenue = useMemo(() => getTotalWonRevenue(periodScopedDeals), [periodScopedDeals]);
+  const wonDeals = useMemo(() => getWonDeals(periodScopedDeals), [periodScopedDeals]);
   const wonCount = wonDeals.length;
-  const lostCount = useMemo(() => state.deals.filter(d => d.status === 'lost').length, [state.deals]);
-  const pendingCount = useMemo(() => state.deals.filter(d => d.status === 'pending').length, [state.deals]);
-  const conversionRate = useMemo(() => getConversionRate(wonCount, state.leads.length), [wonCount, state.leads.length]);
+  const lostCount = useMemo(() => periodScopedDeals.filter(d => d.status === 'lost').length, [periodScopedDeals]);
+  const pendingCount = useMemo(() => periodScopedDeals.filter(d => d.status === 'pending').length, [periodScopedDeals]);
+  const conversionRate = useMemo(() => getConversionRate(wonCount, periodScopedLeads.length), [wonCount, periodScopedLeads.length]);
 
   const tabs = [
-    { key: 'all', label: 'All Deals', count: state.deals.length },
+    { key: 'all', label: 'All Deals', count: periodScopedDeals.length },
     { key: 'pending', label: 'Pending Owner Action', count: pendingCount },
     { key: 'won', label: 'Deals Won', count: wonCount },
     { key: 'lost', label: 'Deals Lost', count: lostCount },
   ];
 
   const filteredDeals = useMemo(() => {
-    if (activeTab === 'all') return state.deals;
-    return state.deals.filter(d => d.status === activeTab);
-  }, [state.deals, activeTab]);
+    if (activeTab === 'all') return periodScopedDeals;
+    return periodScopedDeals.filter(d => d.status === activeTab);
+  }, [periodScopedDeals, activeTab]);
 
   const handleOpenDeal = (deal: Deal) => {
     setSelectedDeal(deal);
@@ -113,6 +128,7 @@ export default function Deals() {
     dispatch({ type: 'UPDATE_DEAL', deal: updated });
     setSelectedDeal(updated);
     setDecisionMode('view');
+    playSound('pipeline.dealWon');
     setToastMessage(`Deal for ${updated.customerName} saved as WON (${fmt(updated.contractValue)})`);
   };
 
@@ -132,6 +148,7 @@ export default function Deals() {
     dispatch({ type: 'UPDATE_DEAL', deal: updated });
     setSelectedDeal(updated);
     setDecisionMode('view');
+    playSound('pipeline.dealLost');
     setToastMessage(`Deal for ${updated.customerName} marked as LOST`);
   };
 
@@ -151,6 +168,7 @@ export default function Deals() {
     dispatch({ type: 'UPDATE_DEAL', deal: updated });
     setSelectedDeal(updated);
     setDecisionMode('view');
+    playSound('pipeline.dealUpdated');
     setToastMessage(`Deal for ${updated.customerName} reopened as PENDING`);
   };
 
@@ -166,13 +184,17 @@ export default function Deals() {
 
     dispatch({ type: 'UPDATE_DEAL', deal: updated });
     setSelectedDeal(updated);
+    playSound('pipeline.dealUpdated');
     setToastMessage(`Follow-up scheduled for ${followUpDateInput}`);
   };
 
   // Create New Deal
   const handleCreateDealSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newCustomerName.trim()) return;
+    if (!newCustomerName.trim()) {
+      playSound('notifications.actionUnavailable');
+      return;
+    }
 
     const matchedLead = state.leads.find(l => l.id === newSelectedLeadId) ||
       state.leads.find(l => l.name.toLowerCase() === newCustomerName.trim().toLowerCase());
@@ -193,6 +215,7 @@ export default function Deals() {
     };
 
     dispatch({ type: 'ADD_DEAL', deal: createdDeal });
+    playSound(isWon ? 'pipeline.dealWon' : 'pipeline.dealCreated');
     setIsCreateModalOpen(false);
     setNewCustomerName('');
     setNewSelectedLeadId('');
@@ -265,11 +288,12 @@ export default function Deals() {
           <div className="flex items-center gap-2">
             <Filter size={14} className="text-[#087F5B]" />
             <span>
-              Applied Dashboard Filter: <strong>{statusParam ? `${statusParam.toUpperCase()} Deals` : 'Filtered Deals'}</strong> {periodParam ? `• Period: ${periodParam.replace(/_/g, ' ')}` : ''}
+              Applied Dashboard Filter: <strong>{statusParam ? `${statusParam.toUpperCase()} Deals` : 'Filtered Deals'}</strong> {periodParam ? `• Period: ${getDateRange(periodParam, now).label}` : ''}
             </span>
           </div>
           <button
             onClick={() => {
+              playSound('interface.buttonSecondary');
               setSearchParams({}, { replace: true });
               setActiveTab('all');
             }}

@@ -19,12 +19,14 @@ import type {
   PipelineStage,
 } from '../types';
 
-import { api, getAuthToken, removeAuthToken } from '../api/client';
+import { api, ApiError, getAuthToken, removeAuthToken } from '../api/client';
 
 // ─── State shape ───
 export interface CRMState {
   isAuthenticated: boolean;
   isLoading: boolean;
+  brandingLoaded: boolean;
+  playDashboardEntrance: boolean;
   error?: string | null;
   leads: Lead[];
   appointments: Appointment[];
@@ -44,7 +46,9 @@ export type CRMAction =
   | { type: 'SET_LOADING'; isLoading: boolean }
   | { type: 'SET_INITIAL_DATA'; payload: Partial<CRMState> }
   | { type: 'SET_BRANDING'; businessName: string; logoUrl?: string | null }
-  | { type: 'LOGIN_SUCCESS'; payload?: Partial<CRMState> }
+  | { type: 'SET_BRANDING_LOADED' }
+  | { type: 'LOGIN_SUCCESS'; payload?: Partial<CRMState>; fromLogin?: boolean }
+  | { type: 'FINISH_DASHBOARD_ENTRANCE' }
   | { type: 'LOGIN_FAILURE'; error: string }
   | { type: 'LOGIN'; pin: string }
   | { type: 'LOGOUT' }
@@ -91,6 +95,8 @@ const defaultSettings: BusinessSettings = {
 const initialState: CRMState = {
   isAuthenticated: Boolean(getAuthToken()),
   isLoading: true,
+  brandingLoaded: false,
+  playDashboardEntrance: false,
   error: null,
   leads: [],
   appointments: [],
@@ -115,6 +121,7 @@ function crmReducer(state: CRMState, action: CRMAction): CRMState {
     case 'SET_BRANDING':
       return {
         ...state,
+        brandingLoaded: true,
         settings: {
           ...state.settings,
           businessName: action.businessName,
@@ -122,25 +129,86 @@ function crmReducer(state: CRMState, action: CRMAction): CRMState {
         },
       };
 
+    case 'SET_BRANDING_LOADED':
+      return { ...state, brandingLoaded: true };
+
     case 'LOGIN_SUCCESS':
       return {
         ...state,
         isAuthenticated: true,
+        playDashboardEntrance: action.fromLogin ? true : state.playDashboardEntrance,
         error: null,
         ...(action.payload || {}),
       };
 
+    case 'FINISH_DASHBOARD_ENTRANCE':
+      return { ...state, playDashboardEntrance: false };
+
     case 'LOGIN_FAILURE':
-      return { ...state, isAuthenticated: false, error: action.error };
+      return { ...state, isAuthenticated: false, playDashboardEntrance: false, error: action.error };
 
     case 'LOGIN':
       return { ...state, error: null };
 
     case 'LOGOUT':
       removeAuthToken();
-      return { ...state, isAuthenticated: false };
+      return { ...state, isAuthenticated: false, playDashboardEntrance: false };
 
-    // … (the rest of the reducer is unchanged – see original file for full logic)
+    case 'ADD_LEAD':
+      return { ...state, leads: [action.lead, ...state.leads] };
+
+    case 'UPDATE_LEAD':
+      return {
+        ...state,
+        leads: state.leads.map(l => (l.id === action.lead.id ? action.lead : l)),
+      };
+
+    case 'DELETE_LEAD':
+      return {
+        ...state,
+        leads: state.leads.filter(l => l.id !== action.id),
+      };
+
+    case 'UPDATE_LEAD_STAGE':
+      return {
+        ...state,
+        leads: state.leads.map(l =>
+          l.id === action.id
+            ? {
+                ...l,
+                pipelineStage: action.stage,
+                stageHistory: [...(l.stageHistory || [l.pipelineStage]), action.stage],
+                lastActivity: new Date().toISOString(),
+              }
+            : l,
+        ),
+      };
+
+    case 'ADD_APPOINTMENT':
+      return { ...state, appointments: [action.appointment, ...state.appointments] };
+
+    case 'UPDATE_APPOINTMENT':
+      return {
+        ...state,
+        appointments: state.appointments.map(a =>
+          a.id === action.appointment.id ? action.appointment : a,
+        ),
+      };
+
+    case 'ADD_DEAL':
+      return { ...state, deals: [action.deal, ...state.deals] };
+
+    case 'UPDATE_DEAL':
+      return {
+        ...state,
+        deals: state.deals.map(d => (d.id === action.deal.id ? action.deal : d)),
+      };
+
+    case 'DELETE_DEAL':
+      return {
+        ...state,
+        deals: state.deals.filter(d => d.id !== action.id),
+      };
 
     case 'UPDATE_SETTINGS': {
       const updatedSettings = { ...state.settings, ...action.settings };
@@ -160,11 +228,20 @@ function crmReducer(state: CRMState, action: CRMAction): CRMState {
 // ------------------------------------------------------------------
 // Context creation
 // ------------------------------------------------------------------
+export interface LoginResult {
+  ok: boolean;
+  error?: string;
+  locked?: boolean;
+  remainingSeconds?: number;
+  attemptsRemaining?: number;
+  maxAttempts?: number;
+}
+
 const CRMContext = createContext<{
   state: CRMState;
   dispatch: React.Dispatch<CRMAction>;
   refreshData: () => Promise<void>;
-  loginWithBackend: (pin: string) => Promise<boolean>;
+  loginWithBackend: (pin: string) => Promise<LoginResult>;
 } | null>(null);
 
 export function CRMProvider({ children }: { children: ReactNode }) {
@@ -226,15 +303,15 @@ export function CRMProvider({ children }: { children: ReactNode }) {
     api
       .getBranding()
       .then((b) => {
-        if (b.businessName) {
-          rawDispatch({
-            type: 'SET_BRANDING',
-            businessName: b.businessName,
-            logoUrl: b.logoUrl,
-          });
-        }
+        rawDispatch({
+          type: 'SET_BRANDING',
+          businessName: b.businessName || defaultSettings.businessName,
+          logoUrl: b.logoUrl,
+        });
       })
-      .catch(() => {});
+      .catch(() => {
+        rawDispatch({ type: 'SET_BRANDING_LOADED' });
+      });
 
     // 2. Auth check
     const token = getAuthToken();
@@ -256,19 +333,44 @@ export function CRMProvider({ children }: { children: ReactNode }) {
   }, []);
 
   // ----------------------------------------------------------------
+  // Clear dashboard entrance flag once the ~3.5s choreography finishes
+  // ----------------------------------------------------------------
+  useEffect(() => {
+    if (!state.playDashboardEntrance) return;
+    const timer = window.setTimeout(() => {
+      rawDispatch({ type: 'FINISH_DASHBOARD_ENTRANCE' });
+    }, 3500);
+    return () => window.clearTimeout(timer);
+  }, [state.playDashboardEntrance]);
+
+  // ----------------------------------------------------------------
   // Helper: login via backend
   // ----------------------------------------------------------------
-  const loginWithBackend = async (pin: string): Promise<boolean> => {
+  const loginWithBackend = async (pin: string): Promise<LoginResult> => {
     try {
       const res = await api.login(pin);
       if (res.success) {
-        rawDispatch({ type: 'LOGIN_SUCCESS' });
+        rawDispatch({ type: 'LOGIN_SUCCESS', fromLogin: true });
         await loadRemoteData();
-        return true;
+        return { ok: true };
       }
-      return false;
-    } catch {
-      return false;
+      return { ok: false, error: 'Incorrect PIN. Please try again.' };
+    } catch (err) {
+      if (err instanceof ApiError) {
+        const data = err.data || {};
+        return {
+          ok: false,
+          error: err.message,
+          locked: Boolean(data.locked || err.status === 429),
+          remainingSeconds: typeof data.remainingSeconds === 'number' ? data.remainingSeconds : undefined,
+          attemptsRemaining: typeof data.attemptsRemaining === 'number' ? data.attemptsRemaining : undefined,
+          maxAttempts: typeof data.maxAttempts === 'number' ? data.maxAttempts : undefined,
+        };
+      }
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to sign in. Please try again.',
+      };
     }
   };
 

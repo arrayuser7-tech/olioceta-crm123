@@ -136,6 +136,269 @@
   }
 }
 
+@keyframes pin-glow-enter {
+  0% {
+    opacity: 0;
+    transform: translate3d(-50%, -50%, 0) scale(0.45);
+    animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  12% {
+    opacity: 0.95;
+    transform: translate3d(-50%, -50%, 0) scale(1);
+    animation-timing-function: ease-in-out;
+  }
+  28% {
+    opacity: 0.9;
+    transform: translate3d(-50%, -50%, 0) scale(1.06);
+    animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  58% {
+    opacity: 0.22;
+    transform: translate3d(-50%, -62%, 0) scale(0.85);
+  }
+  100% {
+    opacity: 0.12;
+    transform: translate3d(-50%, -64%, 0) scale(0.85);
+  }
+}
+
+@keyframes pin-logo-journey {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, var(--pin-hero-y, 148px), 0) scale(0.14) rotate(-20deg);
+    animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  11.5% {
+    opacity: 1;
+    transform: translate3d(0, var(--pin-hero-y, 148px), 0) scale(1.03) rotate(1.5deg);
+    animation-timing-function: ease-out;
+  }
+  15.7% {
+    opacity: 1;
+    transform: translate3d(0, var(--pin-hero-y, 148px), 0) scale(1) rotate(0deg);
+  }
+  27.7% {
+    opacity: 1;
+    transform: translate3d(0, var(--pin-hero-y, 148px), 0) scale(1) rotate(0deg);
+    animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  45.5% {
+    opacity: 1;
+    transform: translate3d(0, var(--pin-mid-y, 50px), 0) scale(0.46) rotate(0deg);
+    animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  59.8% {
+    opacity: 1;
+    transform: translate3d(0, 0px, 0) scale(0.4) rotate(0deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0px, 0) scale(0.4) rotate(0deg);
+  }
+}
+
+@keyframes pin-logo-sheen {
+  0%, 14% {
+    opacity: 0;
+    transform: translate3d(-135%, 25%, 0) rotate(28deg);
+  }
+  18% {
+    opacity: 0.95;
+  }
+  23.5% {
+    opacity: 1;
+    transform: translate3d(10%, -10%, 0) rotate(28deg);
+  }
+  28.5%, 100% {
+    opacity: 0;
+    transform: translate3d(135%, -35%, 0) rotate(28deg);
+  }
+}
+
+@keyframes pin-title-journey {
+  0%, 29.5% {
+    opacity: 0;
+    transform: translate3d(0, calc(var(--pin-mid-y, 50px) + 14px), 0) scale(1.04);
+    animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  41% {
+    opacity: 1;
+    transform: translate3d(0, var(--pin-mid-y, 50px), 0) scale(1);
+  }
+  45.5% {
+    opacity: 1;
+    transform: translate3d(0, var(--pin-mid-y, 50px), 0) scale(1);
+    animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  59.8%, 100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes pin-subtitle-journey {
+  0%, 36.5% {
+    opacity: 0;
+    transform: translate3d(0, calc(var(--pin-mid-y, 50px) + 10px), 0);
+    animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  45.5% {
+    opacity: 1;
+    transform: translate3d(0, var(--pin-mid-y, 50px), 0);
+    animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  59.8%, 100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes pin-card-enter {
+  0%, 49% {
+    opacity: 0;
+    transform: translate3d(0, 64px, 0) scale(0.97);
+    animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  64.3%, 100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes pin-box-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.25);
+  }
+  72% {
+    opacity: 1;
+    transform: scale(1.04);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes pin-caption-enter {
+  0%, 90% {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  98.5%, 100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.pin-screen-root {
+  --pin-hero-y: 128px;
+  --pin-mid-y: 44px;
+}
+
+@media (min-width: 640px) {
+  .pin-screen-root {
+    --pin-hero-y: 148px;
+    --pin-mid-y: 50px;
+  }
+}
+
+@keyframes dash-logo-fly {
+  0%, 28% {
+    opacity: 0;
+    transform: translate3d(calc(50vw - 32px), calc(24vh - 32px), 0) scale(2.15);
+    animation-timing-function: ease-out;
+  }
+  35% {
+    opacity: 1;
+    transform: translate3d(calc(50vw - 32px), calc(24vh - 32px), 0) scale(2.15);
+    animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes dash-fade-in {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes dash-brand-reveal {
+  0% {
+    opacity: 0;
+    transform: translate3d(-6px, 0, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes dash-nav-item {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes dash-topbar-enter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -6px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes dash-card-enter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.dash-entrance-root {
+  --dash-topbar-delay: 360ms;
+  --dash-header-delay: 480ms;
+  --dash-header-sub-delay: 540ms;
+  --dash-rev1-delay: 680ms;
+  --dash-rev2-delay: 750ms;
+  --dash-metric-base: 840ms;
+  --dash-chart1-delay: 980ms;
+  --dash-chart2-delay: 1050ms;
+  --dash-lower-delay: 1160ms;
+}
+
+@media (min-width: 1024px) {
+  .dash-entrance-root {
+    --dash-topbar-delay: 1800ms;
+    --dash-header-delay: 1920ms;
+    --dash-header-sub-delay: 1980ms;
+    --dash-rev1-delay: 2300ms;
+    --dash-rev2-delay: 2375ms;
+    --dash-metric-base: 2460ms;
+    --dash-chart1-delay: 2560ms;
+    --dash-chart2-delay: 2620ms;
+    --dash-lower-delay: 2840ms;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
     animation-duration: 0.01ms !important;

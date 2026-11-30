@@ -21,18 +21,79 @@ import {
   RefreshCw,
   Terminal,
   Upload,
+  Volume2,
+  VolumeX,
+  Play,
+  RotateCcw,
 } from 'lucide-react';
 import { Toast } from '@/components/ui';
 import BusinessLogo from '@/components/BusinessLogo';
 import { api, type ApiKeyItem, type ApiKeyLogItem } from '@/api/client';
+import {
+  playSound,
+  getAudioSettings,
+  subscribeAudioSettings,
+  setMuted,
+  setMasterVolume,
+  setCategoryEnabled,
+  setCategoryVolume,
+  setSoundEnabled,
+  setReducedSoundMode,
+  resetToDefaults,
+  previewCategory,
+  previewSound,
+} from '@/services/audio/AudioManager';
+import {
+  AUDIO_CATEGORY_META,
+  type AudioSettings,
+} from '@/services/audio/audioSettings';
+import { SOUND_REGISTRY, type SoundName } from '@/services/audio/soundRegistry';
+
+const OPTIONAL_SUBTLE_CUES: Array<{ name: SoundName; label: string; description: string }> = [
+  {
+    name: 'charts.hover',
+    label: 'Chart Datapoint Hover Tick',
+    description: 'Ultra-light hover tick when scanning analytics datapoints (off by default).',
+  },
+  {
+    name: 'interface.tooltipCue',
+    label: 'Tooltip Micro-Cue',
+    description: 'Whisper-soft cue for tooltip appearances (off by default).',
+  },
+  {
+    name: 'dashboard.logoArrive',
+    label: 'Dashboard Logo Arrival Accent',
+    description: 'Extra chime layered over dashboard entrance logo docking (off by default to preserve original soundtrack).',
+  },
+  {
+    name: 'dashboard.navTick',
+    label: 'Dashboard Sidebar Entrance Tick',
+    description: 'Extra micro-tick layered over dashboard entrance sidebar reveal (off by default to preserve original soundtrack).',
+  },
+];
 
 export default function Settings() {
   const { state, dispatch } = useCRM();
 
   // Active section tab
   const [activeSection, setActiveSection] = useState<
-    'branding' | 'hours' | 'profile' | 'appointments' | 'security' | 'notifications' | 'apikeys'
+    'branding' | 'hours' | 'profile' | 'appointments' | 'security' | 'notifications' | 'sound' | 'apikeys'
   >('branding');
+
+  const [audioSettings, setAudioSettings] = useState<AudioSettings>(() => getAudioSettings());
+
+  useEffect(() => {
+    return subscribeAudioSettings(setAudioSettings);
+  }, []);
+
+  const handleSelectSection = (
+    next: 'branding' | 'hours' | 'profile' | 'appointments' | 'security' | 'notifications' | 'sound' | 'apikeys',
+  ) => {
+    if (activeSection !== next) {
+      playSound('interface.tabSelect');
+    }
+    setActiveSection(next);
+  };
 
   // API Keys state
   const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([]);
@@ -69,7 +130,10 @@ export default function Settings() {
 
   const handleCreateApiKey = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newKeyName.trim()) return;
+    if (!newKeyName.trim()) {
+      playSound('notifications.actionUnavailable');
+      return;
+    }
     try {
       const res = await api.createApiKey(newKeyName.trim(), newKeyScopes);
       if (res.success && res.apiKey) {
@@ -78,9 +142,11 @@ export default function Settings() {
         setNewKeyName('');
         setNewKeyScopes(['all']);
         loadApiKeys();
+        playSound('settings.apiKeyCreated');
         setToastMessage('API key created successfully.');
       }
     } catch (err: any) {
+      playSound('notifications.error');
       setToastMessage(err.message || 'Failed to generate API key');
     }
   };
@@ -89,8 +155,10 @@ export default function Settings() {
     try {
       await api.toggleApiKey(id, !current);
       setApiKeys(keys => keys.map(k => k.id === id ? { ...k, isActive: !current } : k));
+      playSound(!current ? 'automation.active' : 'automation.paused');
       setToastMessage(`API key ${!current ? 'enabled' : 'disabled'}.`);
     } catch (err: any) {
+      playSound('notifications.error');
       setToastMessage(err.message || 'Failed to toggle key');
     }
   };
@@ -100,8 +168,10 @@ export default function Settings() {
     try {
       await api.deleteApiKey(id);
       setApiKeys(keys => keys.filter(k => k.id !== id));
+      playSound('notifications.deleteComplete');
       setToastMessage('API key revoked.');
     } catch (err: any) {
+      playSound('notifications.error');
       setToastMessage(err.message || 'Failed to revoke key');
     }
   };
@@ -262,6 +332,7 @@ export default function Settings() {
     const cleanName = brandingName.trim() || 'My Business';
 
     if (cleanUrl && logoTestStatus === 'error') {
+      playSound('notifications.error');
       setToastMessage('Cannot save branding: Image is invalid. Current branding preserved.');
       return;
     }
@@ -282,6 +353,7 @@ export default function Settings() {
     }).catch(err => console.error('Failed to save branding to backend:', err));
 
     setProfile(prev => ({ ...prev, businessName: cleanName }));
+    playSound('settings.saved');
     setToastMessage('Business branding applied across the entire CRM!');
   };
 
@@ -298,6 +370,7 @@ export default function Settings() {
     api.updateSettings({
       logoUrl: '' as any,
     }).catch(err => console.error('Failed to remove logo from backend:', err));
+    playSound('notifications.deleteComplete');
     setToastMessage('Logo removed. Monogram badge fallback is now active.');
   };
 
@@ -312,6 +385,7 @@ export default function Settings() {
       },
     });
     setProfile(prev => ({ ...prev, businessName: preset.name }));
+    playSound('settings.saved');
     setToastMessage(`Switched branding to "${preset.name}"`);
   };
 
@@ -319,6 +393,7 @@ export default function Settings() {
     e.preventDefault();
     dispatch({ type: 'UPDATE_SETTINGS', settings: profile });
     setBrandingName(profile.businessName);
+    playSound('settings.saved');
     setToastMessage('Business profile details updated successfully');
   };
 
@@ -335,25 +410,30 @@ export default function Settings() {
     });
     dispatch({ type: 'UPDATE_SETTINGS', settings: { businessHours: newWeeklySchedule } });
     setCustomHours(newWeeklySchedule);
+    playSound('settings.saved');
     setToastMessage('Standard business hours saved across selected days');
   };
 
   const handleSaveCustomHours = (e: React.FormEvent) => {
     e.preventDefault();
     dispatch({ type: 'UPDATE_SETTINGS', settings: { businessHours: customHours } });
+    playSound('settings.saved');
     setToastMessage('Day-by-day customized schedule saved');
   };
 
   const handleSaveAptPreferences = (e: React.FormEvent) => {
     e.preventDefault();
     dispatch({ type: 'UPDATE_SETTINGS', settings: aptPreferences });
+    playSound('settings.saved');
     setToastMessage('Appointment scheduling preferences updated');
   };
 
   const handleToggleNotification = (key: keyof typeof notifications) => {
-    const updated = { ...notifications, [key]: !notifications[key] };
+    const nextEnabled = !notifications[key];
+    const updated = { ...notifications, [key]: nextEnabled };
     setNotifications(updated);
     dispatch({ type: 'UPDATE_SETTINGS', settings: { notifications: updated } });
+    playSound(nextEnabled ? 'interface.toggleOn' : 'interface.toggleOff');
     setToastMessage('Notification settings updated');
   };
 
@@ -362,10 +442,12 @@ export default function Settings() {
     setPinError('');
 
     if (newPinInput.length !== 6 || !/^\d+$/.test(newPinInput)) {
+      playSound('auth.pinRejected');
       setPinError('New PIN must be exactly 6 numerical digits.');
       return;
     }
     if (newPinInput !== confirmPinInput) {
+      playSound('auth.pinRejected');
       setPinError('New PIN and confirmation do not match.');
       return;
     }
@@ -377,11 +459,14 @@ export default function Settings() {
         setCurrentPinInput('');
         setNewPinInput('');
         setConfirmPinInput('');
+        playSound('auth.complete');
         setToastMessage('6-digit Access PIN changed successfully');
       } else {
+        playSound('auth.pinRejected');
         setPinError(res.message || 'Failed to update PIN');
       }
     } catch (err: any) {
+      playSound('auth.pinRejected');
       setPinError(err.message || 'Current PIN is incorrect.');
     }
   };
@@ -399,7 +484,7 @@ export default function Settings() {
       {/* Main Settings Navigation Tabs */}
       <div className="flex border-b border-surface-200 gap-6 overflow-x-auto">
         <button
-          onClick={() => setActiveSection('branding')}
+          onClick={() => handleSelectSection('branding')}
           className={`pb-3 text-sm font-semibold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap border-b-2 ${
             activeSection === 'branding'
               ? 'border-primary-600 text-primary-600'
@@ -409,7 +494,7 @@ export default function Settings() {
           <Palette size={16} /> Business Branding
         </button>
         <button
-          onClick={() => setActiveSection('hours')}
+          onClick={() => handleSelectSection('hours')}
           className={`pb-3 text-sm font-semibold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap border-b-2 ${
             activeSection === 'hours'
               ? 'border-primary-600 text-primary-600'
@@ -419,7 +504,7 @@ export default function Settings() {
           <Clock size={16} /> Business Hours
         </button>
         <button
-          onClick={() => setActiveSection('profile')}
+          onClick={() => handleSelectSection('profile')}
           className={`pb-3 text-sm font-semibold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap border-b-2 ${
             activeSection === 'profile'
               ? 'border-primary-600 text-primary-600'
@@ -429,7 +514,7 @@ export default function Settings() {
           <Building2 size={16} /> Business Profile
         </button>
         <button
-          onClick={() => setActiveSection('appointments')}
+          onClick={() => handleSelectSection('appointments')}
           className={`pb-3 text-sm font-semibold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap border-b-2 ${
             activeSection === 'appointments'
               ? 'border-primary-600 text-primary-600'
@@ -439,7 +524,7 @@ export default function Settings() {
           <Calendar size={16} /> Booking & Availability
         </button>
         <button
-          onClick={() => setActiveSection('security')}
+          onClick={() => handleSelectSection('security')}
           className={`pb-3 text-sm font-semibold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap border-b-2 ${
             activeSection === 'security'
               ? 'border-primary-600 text-primary-600'
@@ -449,7 +534,7 @@ export default function Settings() {
           <Lock size={16} /> PIN & Security
         </button>
         <button
-          onClick={() => setActiveSection('notifications')}
+          onClick={() => handleSelectSection('notifications')}
           className={`pb-3 text-sm font-semibold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap border-b-2 ${
             activeSection === 'notifications'
               ? 'border-primary-600 text-primary-600'
@@ -459,7 +544,17 @@ export default function Settings() {
           <Bell size={16} /> Alerts & Notifications
         </button>
         <button
-          onClick={() => setActiveSection('apikeys')}
+          onClick={() => handleSelectSection('sound')}
+          className={`pb-3 text-sm font-semibold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap border-b-2 ${
+            activeSection === 'sound'
+              ? 'border-primary-600 text-primary-600'
+              : 'border-transparent text-surface-500 hover:text-surface-800'
+          }`}
+        >
+          <Volume2 size={16} /> Sound & Audio
+        </button>
+        <button
+          onClick={() => handleSelectSection('apikeys')}
           className={`pb-3 text-sm font-semibold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap border-b-2 ${
             activeSection === 'apikeys'
               ? 'border-primary-600 text-primary-600'
@@ -795,7 +890,10 @@ export default function Settings() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <button
               type="button"
-              onClick={() => setHoursMode('standard')}
+              onClick={() => {
+                if (hoursMode !== 'standard') playSound('interface.tabSelect');
+                setHoursMode('standard');
+              }}
               className={`p-4 rounded-2xl border-2 text-left transition-all cursor-pointer ${
                 hoursMode === 'standard'
                   ? 'border-primary-500 bg-primary-50/20'
@@ -819,7 +917,10 @@ export default function Settings() {
 
             <button
               type="button"
-              onClick={() => setHoursMode('custom')}
+              onClick={() => {
+                if (hoursMode !== 'custom') playSound('interface.tabSelect');
+                setHoursMode('custom');
+              }}
               className={`p-4 rounded-2xl border-2 text-left transition-all cursor-pointer ${
                 hoursMode === 'custom'
                   ? 'border-primary-500 bg-primary-50/20'
@@ -885,11 +986,13 @@ export default function Settings() {
                           checked={isChecked}
                           onChange={() => {
                             if (isChecked) {
+                              playSound('interface.checkboxOff');
                               setStandardHours({
                                 ...standardHours,
                                 workDays: standardHours.workDays.filter(d => d !== key),
                               });
                             } else {
+                              playSound('interface.checkboxOn');
                               setStandardHours({
                                 ...standardHours,
                                 workDays: [...standardHours.workDays, key],
@@ -958,6 +1061,7 @@ export default function Settings() {
                         type="checkbox"
                         checked={dayConfig.closed}
                         onChange={e => {
+                          playSound(e.target.checked ? 'interface.checkboxOn' : 'interface.checkboxOff');
                           setCustomHours({
                             ...customHours,
                             [key]: { ...dayConfig, closed: e.target.checked },
@@ -1217,6 +1321,296 @@ export default function Settings() {
         </div>
       )}
 
+      {/* SECTION: Sound & Audio */}
+      {activeSection === 'sound' && (
+        <div className="space-y-6 max-w-4xl">
+          {/* Global Controls Card */}
+          <div className="card space-y-5 shadow-xs">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-surface-100">
+              <div>
+                <h3 className="text-base font-semibold text-surface-900 flex items-center gap-2">
+                  <Volume2 size={18} className="text-primary-600" />
+                  Global Sound & Audio Preferences
+                </h3>
+                <p className="text-xs text-surface-500 mt-0.5">
+                  Restrained acoustic feedback engineered for business focus. Changes apply immediately and persist across sessions.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  resetToDefaults();
+                  playSound('settings.saved');
+                  setToastMessage('Audio preferences restored to defaults (22% volume).');
+                }}
+                className="btn-secondary text-xs py-1.5 px-3 flex items-center gap-1.5 self-start sm:self-center cursor-pointer"
+              >
+                <RotateCcw size={13} /> Reset to Defaults
+              </button>
+            </div>
+
+            {/* Master Toggle + Reduced-Sound Toggle */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="flex items-center justify-between p-4 rounded-xl border border-surface-200/80 bg-surface-50/50">
+                <div className="flex items-start gap-3 pr-3">
+                  <div className={`p-2 rounded-lg ${!audioSettings.muted ? 'bg-primary-50 text-primary-600' : 'bg-surface-200 text-surface-500'}`}>
+                    {audioSettings.muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+                  </div>
+                  <div>
+                    <h4 className="text-xs font-semibold text-surface-900">Master Sound Effects</h4>
+                    <p className="text-[11px] text-surface-500 mt-0.5">
+                      {audioSettings.muted
+                        ? 'All CRM sound effects are currently muted.'
+                        : 'Interface, workflow, and notification audio is enabled.'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={!audioSettings.muted}
+                  aria-label="Toggle Master Sound Effects"
+                  onClick={() => setMuted(!audioSettings.muted)}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                    !audioSettings.muted ? 'bg-primary-600' : 'bg-surface-300'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                      !audioSettings.muted ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between p-4 rounded-xl border border-surface-200/80 bg-surface-50/50">
+                <div className="pr-3">
+                  <h4 className="text-xs font-semibold text-surface-900">Reduced-Sound Mode</h4>
+                  <p className="text-[11px] text-surface-500 mt-0.5">
+                    Limits audio strictly to critical confirmations, errors, and sidebar navigation clicks.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={audioSettings.reducedSoundMode}
+                  aria-label="Toggle Reduced-Sound Mode"
+                  onClick={() => {
+                    const next = !audioSettings.reducedSoundMode;
+                    setReducedSoundMode(next);
+                    playSound(next ? 'interface.toggleOn' : 'interface.toggleOff');
+                  }}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                    audioSettings.reducedSoundMode ? 'bg-primary-600' : 'bg-surface-300'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                      audioSettings.reducedSoundMode ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+            </div>
+
+            {/* Master Volume Slider */}
+            <div className="p-4 rounded-xl border border-surface-200/80 bg-white space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <label htmlFor="master-volume-slider" className="text-xs font-semibold text-surface-900 block">
+                    Master Volume Level
+                  </label>
+                  <p className="text-[11px] text-surface-500">
+                    Recommended subtle level is 18%–28% for extended daily CRM operation.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <span className="font-mono text-xs font-bold text-primary-700 bg-primary-50 border border-primary-200/60 px-2.5 py-1 rounded-lg">
+                    {Math.round(audioSettings.masterVolume * 100)}%
+                  </span>
+                  <button
+                    type="button"
+                    disabled={audioSettings.muted || audioSettings.masterVolume <= 0}
+                    onClick={() => previewSound('notifications.info')}
+                    className="btn-secondary text-xs py-1 px-2.5 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    <Play size={12} /> Test Level
+                  </button>
+                </div>
+              </div>
+              <input
+                id="master-volume-slider"
+                type="range"
+                min={0}
+                max={100}
+                step={1}
+                value={Math.round(audioSettings.masterVolume * 100)}
+                onChange={e => setMasterVolume(Number(e.target.value) / 100)}
+                className="w-full accent-[#087F5B] cursor-pointer"
+              />
+              <div className="flex justify-between text-[10px] font-mono text-surface-400">
+                <span>0% (Silent)</span>
+                <span>22% (Default Subtle)</span>
+                <span>50%</span>
+                <span>100%</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Sound Categories Card */}
+          <div className="card space-y-4 shadow-xs">
+            <div className="pb-3 border-b border-surface-100">
+              <h3 className="text-base font-semibold text-surface-900">Sound Categories</h3>
+              <p className="text-xs text-surface-500 mt-0.5">
+                Enable, adjust balance, or preview individual workflow audio categories.
+              </p>
+            </div>
+
+            <div className="divide-y divide-surface-100">
+              {AUDIO_CATEGORY_META.map(cat => {
+                const isEnabled = audioSettings.categories[cat.id];
+                const catVolPct = Math.round((audioSettings.categoryVolumes[cat.id] ?? 1) * 100);
+                return (
+                  <div
+                    key={cat.id}
+                    className="py-3.5 first:pt-1 last:pb-1 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-semibold text-surface-900">{cat.label}</span>
+                        <span className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${
+                          isEnabled ? 'bg-emerald-50 text-emerald-700' : 'bg-surface-100 text-surface-500'
+                        }`}>
+                          {isEnabled ? 'Active' : 'Muted'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-surface-500 mt-0.5">{cat.description}</p>
+                    </div>
+
+                    <div className="flex items-center gap-3 shrink-0">
+                      <div className="flex items-center gap-2 w-28">
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          step={5}
+                          aria-label={`${cat.label} volume`}
+                          value={catVolPct}
+                          disabled={!isEnabled}
+                          onChange={e => setCategoryVolume(cat.id, Number(e.target.value) / 100)}
+                          className="w-full accent-[#087F5B] cursor-pointer disabled:opacity-40"
+                        />
+                        <span className="text-[10px] font-mono text-surface-500 w-7 text-right">
+                          {catVolPct}%
+                        </span>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={audioSettings.muted}
+                        onClick={() => previewCategory(cat.id)}
+                        className="btn-secondary text-[11px] py-1 px-2.5 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        title={`Preview ${cat.label} sound`}
+                      >
+                        <Play size={11} /> Preview
+                      </button>
+
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={isEnabled}
+                        aria-label={`Toggle ${cat.label}`}
+                        onClick={() => {
+                          const next = !isEnabled;
+                          setCategoryEnabled(cat.id, next);
+                          playSound(next ? 'interface.toggleOn' : 'interface.toggleOff');
+                        }}
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                          isEnabled ? 'bg-primary-600' : 'bg-surface-300'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                            isEnabled ? 'translate-x-4.5' : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Optional Subtle Cues Card */}
+          <div className="card space-y-4 shadow-xs">
+            <div className="pb-3 border-b border-surface-100">
+              <h3 className="text-base font-semibold text-surface-900">Optional Subtle Cues</h3>
+              <p className="text-xs text-surface-500 mt-0.5">
+                Ultra-quiet ambient cues disabled by default to avoid noise fatigue and preserve original entrance tracks.
+              </p>
+            </div>
+
+            <div className="space-y-2.5">
+              {OPTIONAL_SUBTLE_CUES.map(cue => {
+                const def = SOUND_REGISTRY[cue.name];
+                const explicitDisabled = audioSettings.disabledSounds[cue.name];
+                const isCueEnabled =
+                  explicitDisabled === undefined ? def.defaultEnabled : !explicitDisabled;
+
+                return (
+                  <div
+                    key={cue.name}
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-xl border border-surface-200/80 bg-surface-50/40"
+                  >
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-semibold text-surface-900">{cue.label}</span>
+                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-surface-100 text-surface-500 font-medium">
+                          Off by default
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-surface-500 mt-0.5">{cue.description}</p>
+                    </div>
+
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={audioSettings.muted}
+                        onClick={() => previewSound(cue.name)}
+                        className="btn-secondary text-[11px] py-1 px-2.5 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      >
+                        <Play size={11} /> Preview
+                      </button>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={isCueEnabled}
+                        aria-label={`Toggle ${cue.label}`}
+                        onClick={() => {
+                          const next = !isCueEnabled;
+                          setSoundEnabled(cue.name, next);
+                          playSound(next ? 'interface.toggleOn' : 'interface.toggleOff');
+                        }}
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                          isCueEnabled ? 'bg-primary-600' : 'bg-surface-300'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                            isCueEnabled ? 'translate-x-4.5' : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* SECTION: API Keys & Automations */}
       {activeSection === 'apikeys' && (
         <div className="space-y-6">
@@ -1233,7 +1627,10 @@ export default function Settings() {
               </div>
               <div className="flex items-center gap-2">
                 <button
-                  onClick={loadApiKeys}
+                  onClick={() => {
+                    playSound('analytics.dataRefreshed');
+                    void loadApiKeys();
+                  }}
                   disabled={loadingKeys}
                   className="btn btn-secondary text-xs flex items-center gap-1.5 cursor-pointer"
                   title="Refresh keys"
@@ -1241,7 +1638,10 @@ export default function Settings() {
                   <RefreshCw size={14} className={loadingKeys ? 'animate-spin' : ''} /> Refresh
                 </button>
                 <button
-                  onClick={() => setShowNewKeyModal(true)}
+                  onClick={() => {
+                    playSound('interface.modalOpen');
+                    setShowNewKeyModal(true);
+                  }}
                   className="btn btn-primary text-xs flex items-center gap-1.5 cursor-pointer"
                 >
                   <Plus size={14} /> Generate New Key
@@ -1268,6 +1668,7 @@ export default function Settings() {
                       <button
                         onClick={() => {
                           navigator.clipboard.writeText(createdKeyData.rawKey);
+                          playSound('interface.buttonSecondary');
                           setCopiedKey(true);
                           setTimeout(() => setCopiedKey(false), 2000);
                         }}
@@ -1390,6 +1791,7 @@ export default function Settings() {
                             type="checkbox"
                             checked={newKeyScopes.includes(item.scope)}
                             onChange={e => {
+                              playSound(e.target.checked ? 'interface.checkboxOn' : 'interface.checkboxOff');
                               if (item.scope === 'all') {
                                 setNewKeyScopes(e.target.checked ? ['all'] : []);
                               } else {
@@ -1413,7 +1815,10 @@ export default function Settings() {
                   <div className="flex justify-end gap-2 pt-3 border-t border-surface-200">
                     <button
                       type="button"
-                      onClick={() => setShowNewKeyModal(false)}
+                      onClick={() => {
+                        playSound('interface.modalClose');
+                        setShowNewKeyModal(false);
+                      }}
                       className="btn btn-secondary text-xs cursor-pointer"
                     >
                       Cancel
@@ -1451,7 +1856,10 @@ export default function Settings() {
               ].map(tab => (
                 <button
                   key={tab.id}
-                  onClick={() => setSelectedCheatSheet(tab.id as any)}
+                  onClick={() => {
+                    if (selectedCheatSheet !== tab.id) playSound('interface.tabSelect');
+                    setSelectedCheatSheet(tab.id as any);
+                  }}
                   className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
                     selectedCheatSheet === tab.id
                       ? 'bg-primary-600 text-white'

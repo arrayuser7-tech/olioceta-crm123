@@ -1,4 +1,4 @@
-import { useState, useCallback, useMemo } from 'react';
+import { useState, useCallback, useMemo, useRef, useLayoutEffect, type UIEvent, type WheelEvent, type TouchEvent } from 'react';
 import {
   DndContext,
   closestCenter,
@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useCRM } from '@/context/CRMContext';
 import type { Lead, PipelineStage } from '@/types';
+import { playSound } from '@/services/audio/AudioManager';
 
 // ─── Stage definitions ───
 const STAGES: { key: PipelineStage; label: string; borderColor: string; pillColor: string }[] = [
@@ -217,6 +218,147 @@ export default function Pipeline() {
   const [mobileStage, setMobileStage] = useState<PipelineStage>('leads');
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'info' } | null>(null);
   const [selectedLead, setSelectedLead] = useState<Lead | null>(null);
+  const [isHeaderHidden, setIsHeaderHidden] = useState(false);
+  const [isHeaderFloating, setIsHeaderFloating] = useState(false);
+  const [headerHeight, setHeaderHeight] = useState(148);
+
+  const headerRef = useRef<HTMLDivElement | null>(null);
+  const headerHeightRef = useRef(148);
+  const headerModeRef = useRef<'docked' | 'natural' | 'hidden' | 'floating'>('docked');
+  const naturalEaseUntilRef = useRef(0);
+  const lastDesktopScrollTopRef = useRef(0);
+  const lastMobileScrollTopRef = useRef(0);
+  const mobileScrollRef = useRef<HTMLDivElement | null>(null);
+  const touchStartYRef = useRef<number | null>(null);
+
+  useLayoutEffect(() => {
+    const el = headerRef.current;
+    if (!el) return;
+
+    const updateHeight = () => {
+      const h = Math.ceil(el.getBoundingClientRect().height);
+      if (h > 0 && h !== headerHeightRef.current) {
+        headerHeightRef.current = h;
+        setHeaderHeight(h);
+      }
+    };
+
+    updateHeight();
+    if (!el.style.transform) {
+      el.style.transform = 'translate3d(0, 0, 0)';
+    }
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(updateHeight);
+      observer.observe(el);
+      return () => observer.disconnect();
+    }
+  }, []);
+
+  const applyHeaderTransform = useCallback(
+    (y: number, animate: boolean) => {
+      const el = headerRef.current;
+      if (!el) return;
+      el.style.transition = animate
+        ? 'transform 210ms cubic-bezier(0.22, 1, 0.36, 1)'
+        : 'none';
+      el.style.transform = `translate3d(0, ${y}px, 0)`;
+    },
+    []
+  );
+
+  const revealHeader = useCallback(
+    (currentTop: number) => {
+      const nextFloating = currentTop > 6;
+      if (headerModeRef.current === 'floating' || (headerModeRef.current === 'docked' && !nextFloating)) {
+        return;
+      }
+      headerModeRef.current = nextFloating ? 'floating' : 'docked';
+      applyHeaderTransform(0, true);
+      setIsHeaderHidden(false);
+      setIsHeaderFloating(nextFloating);
+    },
+    [applyHeaderTransform]
+  );
+
+  const handlePipelineScroll = useCallback(
+    (e: UIEvent<HTMLDivElement>, lastTopRef: { current: number }) => {
+      if (activeDndId) return;
+
+      const currentTop = Math.max(0, e.currentTarget.scrollTop);
+      const prevTop = lastTopRef.current;
+      const delta = currentTop - prevTop;
+      const h = headerHeightRef.current;
+
+      if (currentTop <= 2) {
+        lastTopRef.current = currentTop;
+        if (headerModeRef.current !== 'docked') {
+          headerModeRef.current = 'docked';
+          applyHeaderTransform(0, true);
+          setIsHeaderHidden(false);
+          setIsHeaderFloating(false);
+        }
+        return;
+      }
+
+      // Ignore pure horizontal scrolling or sub-pixel jitter
+      if (Math.abs(delta) < 3) return;
+      lastTopRef.current = currentTop;
+
+      if (delta > 0) {
+        // Scrolling down
+        if (currentTop < h) {
+          const wasFloating = headerModeRef.current === 'floating';
+          if (wasFloating) {
+            naturalEaseUntilRef.current = performance.now() + 160;
+          }
+          const shouldEase = performance.now() < naturalEaseUntilRef.current;
+          headerModeRef.current = 'natural';
+          applyHeaderTransform(-currentTop, shouldEase);
+          setIsHeaderHidden(false);
+          setIsHeaderFloating(false);
+        } else if (headerModeRef.current !== 'hidden') {
+          headerModeRef.current = 'hidden';
+          applyHeaderTransform(-(h + 10), true);
+          setIsHeaderHidden(true);
+          setIsHeaderFloating(false);
+        }
+      } else {
+        // Scrolling up from anywhere reveals the header immediately
+        revealHeader(currentTop);
+      }
+    },
+    [activeDndId, applyHeaderTransform, revealHeader]
+  );
+
+  const handlePipelineWheel = useCallback(
+    (e: WheelEvent<HTMLDivElement>) => {
+      if (activeDndId) return;
+      if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+
+      if (e.deltaY < -4 && headerModeRef.current !== 'floating' && headerModeRef.current !== 'docked') {
+        revealHeader(e.currentTarget.scrollTop);
+      }
+    },
+    [activeDndId, revealHeader]
+  );
+
+  const handleMobileTouchStart = useCallback((e: TouchEvent<HTMLDivElement>) => {
+    touchStartYRef.current = e.touches[0]?.clientY ?? null;
+  }, []);
+
+  const handleMobileTouchMove = useCallback(
+    (e: TouchEvent<HTMLDivElement>) => {
+      if (touchStartYRef.current === null) return;
+      if (headerModeRef.current === 'floating' || headerModeRef.current === 'docked') return;
+      const currentY = e.touches[0]?.clientY;
+      if (currentY === undefined) return;
+      if (currentY - touchStartYRef.current > 10) {
+        revealHeader(e.currentTarget.scrollTop);
+      }
+    },
+    [revealHeader]
+  );
 
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -298,6 +440,7 @@ export default function Pipeline() {
 
       // Update lead stage and preserve history
       dispatch({ type: 'UPDATE_LEAD_STAGE', id: leadId, stage: targetStage });
+      playSound(targetStage === 'deal_won' ? 'pipeline.dealWon' : 'pipeline.drop');
       setToast({ message: `${currentLead.name} progressed to ${stageLabel}`, type: 'success' });
     },
     [state.leads, dispatch]
@@ -310,15 +453,27 @@ export default function Pipeline() {
 
       const stageLabel = STAGES.find(s => s.key === stage)?.label || stage;
       dispatch({ type: 'UPDATE_LEAD_STAGE', id: leadId, stage });
+      playSound(stage === 'deal_won' ? 'pipeline.dealWon' : 'pipeline.drop');
       setToast({ message: `${lead.name} moved to ${stageLabel}`, type: 'success' });
     },
     [state.leads, dispatch]
   );
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 h-full w-full overflow-hidden">
-      {/* ─── Sticky Header with Compact Analytics Strip (Permanently fixed on top) ─── */}
-      <div className="sticky top-0 z-40 bg-[#F5F6F4] space-y-2 pb-3 shrink-0">
+    <div className="relative flex-1 min-h-0 h-full w-full overflow-hidden">
+      {/* ─── GPU-Composited Scroll-Direction Header (zero board reflow on scroll) ─── */}
+      <div
+        ref={headerRef}
+        className={`absolute top-0 left-0 right-0 z-40 bg-[#F5F6F4] pb-3 will-change-transform ${
+          isHeaderHidden ? 'pointer-events-none' : 'pointer-events-auto'
+        } ${
+          isHeaderFloating
+            ? 'shadow-[0_8px_20px_-8px_rgba(23,28,25,0.14)] border-b border-[#CCD3CC]/70'
+            : ''
+        }`}
+        aria-hidden={isHeaderHidden}
+      >
+        <div className="space-y-2">
         {/* Title Row */}
         <div className="flex items-center justify-between gap-3">
           <div>
@@ -373,10 +528,11 @@ export default function Pipeline() {
             </span>
           </div>
         </div>
+        </div>
       </div>
 
-      {/* ═══ Desktop Kanban Board (Fills 100% remaining space) ═══ */}
-      <div className="hidden lg:flex flex-1 min-h-0 w-full overflow-hidden">
+      {/* ═══ Desktop Kanban Board (Fills 100% space, never resizes during header transition) ═══ */}
+      <div className="hidden lg:flex h-full w-full overflow-hidden">
         <DndContext
           sensors={sensors}
           collisionDetection={closestCenter}
@@ -384,9 +540,16 @@ export default function Pipeline() {
           onDragEnd={handleDragEnd}
         >
           {/* Outer scroll container: unified scroll for the entire pipeline */}
-          <div className="w-full h-full overflow-auto pb-4 scrollbar-thin">
-            {/* Inner flex container: stretches all stage columns to equal full height so borders never cut off */}
-            <div className="inline-flex gap-3.5 min-w-full min-h-full items-stretch pb-6">
+          <div
+            onScroll={e => handlePipelineScroll(e, lastDesktopScrollTopRef)}
+            onWheel={handlePipelineWheel}
+            className="w-full h-full overflow-auto pb-4 scrollbar-thin"
+          >
+            {/* Inner flex container: top padding reserves header space at scrollTop=0 with zero layout shift */}
+            <div
+              style={{ paddingTop: headerHeight }}
+              className="inline-flex gap-3.5 min-w-full min-h-full items-stretch pb-6"
+            >
               {STAGES.map(stage => (
                 <StageColumn
                   key={stage.key}
@@ -411,30 +574,45 @@ export default function Pipeline() {
       </div>
 
       {/* ═══ Mobile View ═══ */}
-      <div className="lg:hidden flex-1 flex flex-col min-h-0 space-y-3 overflow-hidden">
-        {/* Stage Selector Tabs */}
-        <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none shrink-0">
-          {STAGES.map(stage => {
-            const count = leadsByStage[stage.key].length;
-            const isActive = mobileStage === stage.key;
-            return (
-              <button
-                key={stage.key}
-                onClick={() => setMobileStage(stage.key)}
-                className={`shrink-0 px-3 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
-                  isActive
-                    ? 'bg-[#087F5B] text-white shadow-xs'
-                    : 'bg-white text-[#737B75] border-2 border-[#CCD3CC]'
-                }`}
-              >
-                {stage.label} ({count})
-              </button>
-            );
-          })}
-        </div>
+      <div className="lg:hidden h-full w-full overflow-hidden">
+        <div
+          ref={mobileScrollRef}
+          onScroll={e => handlePipelineScroll(e, lastMobileScrollTopRef)}
+          onWheel={handlePipelineWheel}
+          onTouchStart={handleMobileTouchStart}
+          onTouchMove={handleMobileTouchMove}
+          className="w-full h-full overflow-y-auto pb-4"
+        >
+          <div style={{ paddingTop: headerHeight }} className="space-y-2.5">
+            {/* Stage Selector Tabs (sticks to top once header scrolls off) */}
+            <div className="sticky top-0 z-30 bg-[#F5F6F4] flex gap-1.5 overflow-x-auto pb-2 pt-0.5 scrollbar-none">
+              {STAGES.map(stage => {
+                const count = leadsByStage[stage.key].length;
+                const isActive = mobileStage === stage.key;
+                return (
+                  <button
+                    key={stage.key}
+                    onClick={() => {
+                      if (mobileStage !== stage.key) playSound('interface.tabSelect');
+                      setMobileStage(stage.key);
+                      lastMobileScrollTopRef.current = 0;
+                      if (mobileScrollRef.current) mobileScrollRef.current.scrollTop = 0;
+                      revealHeader(0);
+                    }}
+                    className={`shrink-0 px-3 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+                      isActive
+                        ? 'bg-[#087F5B] text-white shadow-xs'
+                        : 'bg-white text-[#737B75] border-2 border-[#CCD3CC]'
+                    }`}
+                  >
+                    {stage.label} ({count})
+                  </button>
+                );
+              })}
+            </div>
 
-        {/* Mobile Stage Cards */}
-        <div className="flex-1 overflow-y-auto space-y-2.5 min-h-0 pb-4">
+            {/* Mobile Stage Cards */}
+            <div className="space-y-2.5">
           {leadsByStage[mobileStage].length === 0 ? (
             <div className="p-8 text-center text-xs text-[#9AA19B] bg-white rounded-xl border-2 border-[#CCD3CC]">
               No contacts present in {STAGES.find(s => s.key === mobileStage)?.label}
@@ -483,6 +661,8 @@ export default function Pipeline() {
               );
             })
           )}
+            </div>
+          </div>
         </div>
       </div>
 

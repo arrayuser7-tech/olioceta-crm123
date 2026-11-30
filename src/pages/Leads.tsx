@@ -29,6 +29,8 @@ import {
   X,
 } from 'lucide-react';
 import type { Lead, LeadSource, LeadStatus, LeadTemperature } from '@/types';
+import { playSound } from '@/services/audio/AudioManager';
+import { useReactiveNow, filterLeadsByPeriod, getDateRange } from '@/utils/dateFilters';
 
 function relativeTime(dateStr: string): string {
   const diffMs = Date.now() - new Date(dateStr).getTime();
@@ -99,18 +101,26 @@ export default function Leads() {
     notes: '',
   });
 
+  const now = useReactiveNow();
+
+  // Period-scoped leads when navigated with ?period=...
+  const periodScopedLeads = useMemo(() => {
+    if (!periodParam) return state.leads;
+    return filterLeadsByPeriod(state.leads, periodParam, now);
+  }, [state.leads, periodParam, now]);
+
   // Tab definitions
   const tabs = [
-    { key: 'all', label: 'All Leads', count: state.leads.length },
-    { key: 'hot', label: 'Hot', count: state.leads.filter(l => l.temperature === 'hot').length },
-    { key: 'warm', label: 'Warm', count: state.leads.filter(l => l.temperature === 'warm').length },
-    { key: 'cold', label: 'Cold', count: state.leads.filter(l => l.temperature === 'cold').length },
-    { key: 'new', label: 'New', count: state.leads.filter(l => l.status === 'new').length },
+    { key: 'all', label: 'All Leads', count: periodScopedLeads.length },
+    { key: 'hot', label: 'Hot', count: periodScopedLeads.filter(l => l.temperature === 'hot').length },
+    { key: 'warm', label: 'Warm', count: periodScopedLeads.filter(l => l.temperature === 'warm').length },
+    { key: 'cold', label: 'Cold', count: periodScopedLeads.filter(l => l.temperature === 'cold').length },
+    { key: 'new', label: 'New', count: periodScopedLeads.filter(l => l.status === 'new').length },
   ];
 
   // Filtering
   const filteredLeads = useMemo(() => {
-    return state.leads.filter(lead => {
+    return periodScopedLeads.filter(lead => {
       // Search
       const matchesSearch =
         lead.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -132,17 +142,18 @@ export default function Leads() {
       // URL search params specific filters
       if (stageParam && lead.pipelineStage !== stageParam) return false;
       if (filterParam === 'recent24h') {
-        const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+        const oneDayAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000);
         if (new Date(lead.dateReceived) < oneDayAgo) return false;
       }
 
       return true;
     });
-  }, [state.leads, searchQuery, activeTab, sourceFilter, statusFilter, stageParam, filterParam]);
+  }, [periodScopedLeads, searchQuery, activeTab, sourceFilter, statusFilter, stageParam, filterParam, now]);
 
   const handleAddLead = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newLead.name || !newLead.phone) {
+      playSound('notifications.actionUnavailable');
       setToastMessage('Name and phone number are required');
       return;
     }
@@ -167,6 +178,7 @@ export default function Leads() {
     };
 
     dispatch({ type: 'ADD_LEAD', lead: createdLead });
+    playSound('leads.created');
     setIsAddModalOpen(false);
     setToastMessage(`Lead created: ${createdLead.name}`);
     setNewLead({
@@ -183,6 +195,7 @@ export default function Leads() {
   const handleDeleteConfirm = () => {
     if (!leadToDelete) return;
     dispatch({ type: 'DELETE_LEAD', id: leadToDelete.id });
+    playSound('leads.deleted');
     setToastMessage(`Lead ${leadToDelete.name} deleted`);
     setLeadToDelete(null);
     if (selectedLead?.id === leadToDelete.id) {
@@ -195,6 +208,7 @@ export default function Leads() {
     const updated = { ...selectedLead, temperature: temp };
     dispatch({ type: 'UPDATE_LEAD', lead: updated });
     setSelectedLead(updated);
+    playSound('leads.stageChange');
     setToastMessage(`Updated ${updated.name} to ${temp.toUpperCase()}`);
   };
 
@@ -203,11 +217,13 @@ export default function Leads() {
     const updated = { ...selectedLead, status };
     dispatch({ type: 'UPDATE_LEAD', lead: updated });
     setSelectedLead(updated);
+    playSound('leads.saved');
     setToastMessage(`Status updated to ${status}`);
   };
 
   const handleExportCSV = () => {
     if (!state.leads || state.leads.length === 0) {
+      playSound('notifications.actionUnavailable');
       setToastMessage('No leads to export.');
       return;
     }
@@ -233,6 +249,7 @@ export default function Leads() {
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
+    playSound('analytics.reportExported');
     setToastMessage(`Exported ${state.leads.length} leads to CSV`);
   };
 
@@ -282,11 +299,12 @@ export default function Leads() {
                   ? `Pipeline Stage: ${stageParam.replace(/_/g, ' ').toUpperCase()}`
                   : 'Filtered View'}
               </strong>
-              {periodParam ? ` • Reporting Period: ${periodParam.replace(/_/g, ' ')}` : ''}
+              {periodParam ? ` • Reporting Period: ${getDateRange(periodParam, now).label}` : ''}
             </span>
           </div>
           <button
             onClick={() => {
+              playSound('interface.buttonSecondary');
               setSearchParams({}, { replace: true });
               setSourceFilter('all');
               setStatusFilter('all');
@@ -315,7 +333,10 @@ export default function Leads() {
 
           <select
             value={sourceFilter}
-            onChange={e => setSourceFilter(e.target.value)}
+            onChange={e => {
+              setSourceFilter(e.target.value);
+              playSound('charts.filter');
+            }}
             className="input !w-auto text-xs py-2 bg-surface-50"
           >
             <option value="all">All Sources</option>
@@ -330,7 +351,10 @@ export default function Leads() {
 
           <select
             value={statusFilter}
-            onChange={e => setStatusFilter(e.target.value)}
+            onChange={e => {
+              setStatusFilter(e.target.value);
+              playSound('charts.filter');
+            }}
             className="input !w-auto text-xs py-2 bg-surface-50"
           >
             <option value="all">All Statuses</option>
@@ -354,6 +378,7 @@ export default function Leads() {
             action={
               <button
                 onClick={() => {
+                  playSound('interface.buttonSecondary');
                   setSearchQuery('');
                   setActiveTab('all');
                   setSourceFilter('all');

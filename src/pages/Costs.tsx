@@ -26,6 +26,8 @@ import {
   Filter,
   X,
 } from 'lucide-react';
+import { playSound } from '@/services/audio/AudioManager';
+import { useReactiveNow } from '@/utils/dateFilters';
 
 // Palette matching global design system
 const CATEGORY_COLORS: Record<string, string> = {
@@ -83,6 +85,45 @@ export default function Costs() {
   const [categoryFilter, setCategoryFilter] = useState<string>(() => categoryParam || 'all');
   const [sortBy, setSortBy] = useState<'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc'>('date_desc');
 
+  const now = useReactiveNow();
+
+  // Dynamic month helpers (reactive across month boundaries)
+  const monthHelper = useMemo(() => {
+    const getMonthKey = (offset: number) => {
+      const d = new Date(now.getFullYear(), now.getMonth() + offset, 1);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    };
+    const getMonthLabel = (offset: number) => {
+      const d = new Date(now.getFullYear(), now.getMonth() + offset, 1);
+      return d.toLocaleDateString('en-US', { month: 'short' });
+    };
+    const currentYear = String(now.getFullYear());
+    const currentMonthKey = getMonthKey(0);
+    const prevMonthKey = getMonthKey(-1);
+    const currentMonthLabel = getMonthLabel(0);
+    const prevMonthLabel = getMonthLabel(-1);
+    const last3Keys = [getMonthKey(-2), getMonthKey(-1), getMonthKey(0)];
+    const last6Keys = [getMonthKey(-5), getMonthKey(-4), getMonthKey(-3), getMonthKey(-2), getMonthKey(-1), getMonthKey(0)];
+    const last6Labels: Record<string, string> = {};
+    for (let i = -5; i <= 0; i++) {
+      last6Labels[getMonthKey(i)] = getMonthLabel(i);
+    }
+    return {
+      currentYear,
+      currentMonthKey,
+      prevMonthKey,
+      currentMonthLabel,
+      prevMonthLabel,
+      last3Keys,
+      last6Keys,
+      last6Labels,
+      currentMonthText: `${currentMonthLabel} ${currentYear}`,
+      prevMonthText: `${prevMonthLabel} ${new Date(now.getFullYear(), now.getMonth() - 1, 1).getFullYear()}`,
+      last3Text: `${getMonthLabel(-2)} - ${currentMonthLabel} ${currentYear}`,
+      last6Text: `${getMonthLabel(-5)} - ${currentMonthLabel} ${currentYear}`,
+    };
+  }, [now]);
+
   useEffect(() => {
     if (categoryParam) {
       setCategoryFilter(categoryParam);
@@ -97,14 +138,19 @@ export default function Costs() {
       setDateFilter(mapped);
     }
     if (monthParam) {
-      if (monthParam === 'Nov' || monthParam === '2026-11') setDateFilter('current_month');
-      else if (monthParam === 'Oct' || monthParam === '2026-10') setDateFilter('previous_month');
-      else setDateFilter('all');
+      const norm = monthParam.toLowerCase();
+      if (norm === monthHelper.currentMonthLabel.toLowerCase() || norm === monthHelper.currentMonthKey) {
+        setDateFilter('current_month');
+      } else if (norm === monthHelper.prevMonthLabel.toLowerCase() || norm === monthHelper.prevMonthKey) {
+        setDateFilter('previous_month');
+      } else {
+        setDateFilter('all');
+      }
     }
     if (tabParam && ['overview', 'voice', 'llm', 'whatsapp'].includes(tabParam)) {
       setActiveTab(tabParam as any);
     }
-  }, [categoryParam, periodParam, monthParam, tabParam]);
+  }, [categoryParam, periodParam, monthParam, tabParam, monthHelper.currentMonthKey, monthHelper.currentMonthLabel, monthHelper.prevMonthKey, monthHelper.prevMonthLabel]);
 
   const curr = CURRENCY_CONFIG[selectedCurrency] || CURRENCY_CONFIG.USD;
 
@@ -118,40 +164,6 @@ export default function Costs() {
   const operationalCosts = useMemo(() => {
     return state.costs.filter(c => c.category !== 'Advertising');
   }, [state.costs]);
-
-  // Dynamic month helpers
-  const monthHelper = useMemo(() => {
-    const now = new Date();
-    const getMonthKey = (offset: number) => {
-      const d = new Date(now.getFullYear(), now.getMonth() + offset, 1);
-      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-    };
-    const getMonthLabel = (offset: number) => {
-      const d = new Date(now.getFullYear(), now.getMonth() + offset, 1);
-      return d.toLocaleDateString('en-US', { month: 'short' });
-    };
-    const currentYear = String(now.getFullYear());
-    const currentMonthKey = getMonthKey(0);
-    const prevMonthKey = getMonthKey(-1);
-    const last3Keys = [getMonthKey(-2), getMonthKey(-1), getMonthKey(0)];
-    const last6Keys = [getMonthKey(-5), getMonthKey(-4), getMonthKey(-3), getMonthKey(-2), getMonthKey(-1), getMonthKey(0)];
-    const last6Labels: Record<string, string> = {};
-    for (let i = -5; i <= 0; i++) {
-      last6Labels[getMonthKey(i)] = getMonthLabel(i);
-    }
-    return {
-      currentYear,
-      currentMonthKey,
-      prevMonthKey,
-      last3Keys,
-      last6Keys,
-      last6Labels,
-      currentMonthText: `${getMonthLabel(0)} ${currentYear}`,
-      prevMonthText: `${getMonthLabel(-1)} ${new Date(now.getFullYear(), now.getMonth() - 1, 1).getFullYear()}`,
-      last3Text: `${getMonthLabel(-2)} - ${getMonthLabel(0)} ${currentYear}`,
-      last6Text: `${getMonthLabel(-5)} - ${getMonthLabel(0)} ${currentYear}`,
-    };
-  }, []);
 
   // Filter costs by selected date range
   const periodCosts = useMemo(() => {
@@ -308,7 +320,7 @@ export default function Costs() {
         hosting: Number((hosting * curr.rate).toFixed(2)),
       };
     });
-  }, [operationalCosts, curr.rate]);
+  }, [operationalCosts, curr.rate, monthHelper]);
 
   // ─── Category Breakdown (Adding up to 100% of Total Operational Cost) ───
   const categoryBreakdown = useMemo(() => {
@@ -412,7 +424,10 @@ export default function Costs() {
           <div className="relative">
             <select
               value={dateFilter}
-              onChange={e => setDateFilter(e.target.value as DateFilterKey)}
+              onChange={e => {
+                setDateFilter(e.target.value as DateFilterKey);
+                playSound('charts.dateRange');
+              }}
               className="text-xs font-semibold text-[#171C19] bg-white border border-[#E8ECE8] rounded-lg px-3 py-1.5 appearance-none cursor-pointer focus:outline-none focus:border-[#087F5B] transition-colors pr-7 shadow-2xs"
             >
               <option value="current_month">Current Month ({monthHelper.currentMonthText})</option>
@@ -427,7 +442,10 @@ export default function Costs() {
           {/* Currency Selector */}
           <select
             value={selectedCurrency}
-            onChange={e => setSelectedCurrency(e.target.value)}
+            onChange={e => {
+              setSelectedCurrency(e.target.value);
+              playSound('charts.filter');
+            }}
             className="text-xs font-semibold text-[#171C19] bg-white border border-[#E8ECE8] rounded-lg px-3 py-1.5 cursor-pointer focus:outline-none focus:border-[#087F5B] transition-colors shadow-2xs"
           >
             <option value="USD">USD ($)</option>
@@ -462,6 +480,7 @@ export default function Costs() {
           </div>
           <button
             onClick={() => {
+              playSound('interface.buttonSecondary');
               setSearchParams({}, { replace: true });
               setCategoryFilter('all');
               setDateFilter('current_month');
@@ -726,7 +745,10 @@ export default function Costs() {
         {/* Navigation Tabs */}
         <div className="flex border-b border-[#EDF0ED] px-4 pt-3 gap-6 overflow-x-auto bg-[#FAFAFA]">
           <button
-            onClick={() => setActiveTab('overview')}
+            onClick={() => {
+              if (activeTab !== 'overview') playSound('interface.tabSelect');
+              setActiveTab('overview');
+            }}
             className={`pb-3 text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors border-b-2 whitespace-nowrap ${
               activeTab === 'overview'
                 ? 'border-[#087F5B] text-[#087F5B]'
@@ -736,7 +758,10 @@ export default function Costs() {
             <Layers size={14} /> Telemetry Overview
           </button>
           <button
-            onClick={() => setActiveTab('voice')}
+            onClick={() => {
+              if (activeTab !== 'voice') playSound('interface.tabSelect');
+              setActiveTab('voice');
+            }}
             className={`pb-3 text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors border-b-2 whitespace-nowrap ${
               activeTab === 'voice'
                 ? 'border-[#087F5B] text-[#087F5B]'
@@ -746,7 +771,10 @@ export default function Costs() {
             <Phone size={14} /> Voice Usage & Telephony Details
           </button>
           <button
-            onClick={() => setActiveTab('llm')}
+            onClick={() => {
+              if (activeTab !== 'llm') playSound('interface.tabSelect');
+              setActiveTab('llm');
+            }}
             className={`pb-3 text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors border-b-2 whitespace-nowrap ${
               activeTab === 'llm'
                 ? 'border-[#087F5B] text-[#087F5B]'
@@ -756,7 +784,10 @@ export default function Costs() {
             <Cpu size={14} /> LLM Token Inferences
           </button>
           <button
-            onClick={() => setActiveTab('whatsapp')}
+            onClick={() => {
+              if (activeTab !== 'whatsapp') playSound('interface.tabSelect');
+              setActiveTab('whatsapp');
+            }}
             className={`pb-3 text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors border-b-2 whitespace-nowrap ${
               activeTab === 'whatsapp'
                 ? 'border-[#087F5B] text-[#087F5B]'
@@ -1006,7 +1037,10 @@ export default function Costs() {
             <div className="sm:col-span-3">
               <select
                 value={providerFilter}
-                onChange={e => setProviderFilter(e.target.value)}
+                onChange={e => {
+                  setProviderFilter(e.target.value);
+                  playSound('charts.filter');
+                }}
                 className="w-full text-xs font-medium text-[#171C19] bg-[#F5F6F4] border border-[#E8ECE8] rounded-lg px-2.5 py-1.5 cursor-pointer focus:bg-white focus:outline-none focus:border-[#087F5B] transition-colors"
               >
                 <option value="all">All Providers ({uniqueProviders.length})</option>
@@ -1020,7 +1054,10 @@ export default function Costs() {
             <div className="sm:col-span-3">
               <select
                 value={categoryFilter}
-                onChange={e => setCategoryFilter(e.target.value)}
+                onChange={e => {
+                  setCategoryFilter(e.target.value);
+                  playSound('charts.filter');
+                }}
                 className="w-full text-xs font-medium text-[#171C19] bg-[#F5F6F4] border border-[#E8ECE8] rounded-lg px-2.5 py-1.5 cursor-pointer focus:bg-white focus:outline-none focus:border-[#087F5B] transition-colors"
               >
                 <option value="all">All Categories</option>
@@ -1037,7 +1074,10 @@ export default function Costs() {
             <div className="sm:col-span-2">
               <select
                 value={sortBy}
-                onChange={e => setSortBy(e.target.value as any)}
+                onChange={e => {
+                  setSortBy(e.target.value as any);
+                  playSound('charts.filter');
+                }}
                 className="w-full text-xs font-medium text-[#171C19] bg-[#F5F6F4] border border-[#E8ECE8] rounded-lg px-2 py-1.5 cursor-pointer focus:bg-white focus:outline-none focus:border-[#087F5B] transition-colors"
               >
                 <option value="date_desc">Newest Date</option>
@@ -1071,6 +1111,7 @@ export default function Costs() {
                       <p className="font-medium text-xs text-[#171C19]">No operational records match your filters</p>
                       <button
                         onClick={() => {
+                          playSound('interface.buttonSecondary');
                           setSearchQuery('');
                           setProviderFilter('all');
                           setCategoryFilter('all');

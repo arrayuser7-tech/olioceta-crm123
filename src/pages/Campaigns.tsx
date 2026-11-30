@@ -23,6 +23,7 @@ import {
   Eye,
 } from 'lucide-react';
 import type { Campaign, CampaignCustomer } from '@/types';
+import { playSound } from '@/services/audio/AudioManager';
 
 export default function Campaigns() {
   const { state } = useCRM();
@@ -94,6 +95,7 @@ export default function Campaigns() {
                 <button
                   key={camp.id}
                   onClick={() => {
+                    if (!isSelected) playSound('interface.tabSelect');
                     setSelectedCampaignId(camp.id);
                     setCustomerSearchQuery('');
                   }}

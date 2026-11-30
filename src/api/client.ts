@@ -45,6 +45,27 @@ export function removeAuthToken() {
   localStorage.removeItem('crm_token');
 }
 
+export class ApiError extends Error {
+  status: number;
+  data?: Record<string, any>;
+
+  constructor(status: number, message: string, data?: Record<string, any>) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.data = data;
+  }
+}
+
+export interface LoginStatusResponse {
+  locked: boolean;
+  remainingSeconds: number;
+  remainingMinutes: number;
+  lockedUntil?: number;
+  attemptsRemaining: number;
+  maxAttempts: number;
+}
+
 async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
   const token = getAuthToken();
   const headers = new Headers(options.headers || {});
@@ -64,13 +85,14 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
 
   if (!res.ok) {
     let errorMsg = `HTTP Error ${res.status}`;
+    let errorJson: Record<string, any> | undefined;
     try {
-      const errorJson = await res.json();
-      errorMsg = errorJson.message || errorJson.error || errorMsg;
+      errorJson = await res.json();
+      errorMsg = errorJson?.message || errorJson?.error || errorMsg;
     } catch {
       // ignore
     }
-    throw new Error(errorMsg);
+    throw new ApiError(res.status, errorMsg, errorJson);
   }
 
   const contentType = res.headers.get('content-type');
@@ -83,6 +105,7 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
 export const api = {
   // Public & Auth
   getBranding: () => request<{ businessName: string; logoUrl?: string | null }>('/branding'),
+  getLoginStatus: () => request<LoginStatusResponse>('/auth/login-status'),
   login: async (pin: string) => {
     const data = await request<{ success: boolean; token: string; businessName: string; logoUrl?: string }>('/auth/login', {
       method: 'POST',

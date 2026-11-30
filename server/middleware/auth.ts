@@ -10,36 +10,146 @@ export interface AuthenticatedRequest extends Request {
   isManualOwnerAction?: boolean;
 }
 
-// ─── Brute force protection for PIN login ───
+// ─── Brute force protection for PIN login (5 failed attempts -> 3 minute lockout) ───
+export const LOGIN_MAX_ATTEMPTS = 5;
+export const LOGIN_LOCKOUT_MS = 3 * 60 * 1000; // 3 minutes
+const ATTEMPT_WINDOW_MS = 15 * 60 * 1000; // reset stale failures after 15 minutes
+const MAX_TRACKED_IPS = 10000;
+
 interface LockoutTracker {
   failedAttempts: number;
+  lastAttemptAt: number;
   lockedUntil?: number;
 }
-const ipLockouts = new Map<string, LockoutTracker>();
 
-export function checkPinLockout(ip: string): { locked: boolean; remainingMinutes?: number } {
-  const tracker = ipLockouts.get(ip);
-  if (!tracker) return { locked: false };
-
-  if (tracker.lockedUntil && Date.now() < tracker.lockedUntil) {
-    const remainingMs = tracker.lockedUntil - Date.now();
-    return { locked: true, remainingMinutes: Math.ceil(remainingMs / 60000) };
-  }
-
-  if (tracker.lockedUntil && Date.now() >= tracker.lockedUntil) {
-    ipLockouts.delete(ip);
-  }
-  return { locked: false };
+export interface PinLockoutStatus {
+  locked: boolean;
+  remainingSeconds: number;
+  remainingMinutes: number;
+  lockedUntil?: number;
+  failedAttempts: number;
+  attemptsRemaining: number;
+  maxAttempts: number;
 }
 
-export function recordFailedPinAttempt(ip: string) {
-  const tracker = ipLockouts.get(ip) || { failedAttempts: 0 };
-  tracker.failedAttempts++;
-  if (tracker.failedAttempts >= 5) {
-    tracker.lockedUntil = Date.now() + 15 * 60 * 1000; // 15 minutes lockout
-    console.warn(`[Security] IP ${ip} locked out after 5 failed PIN attempts.`);
+const ipLockouts = new Map<string, LockoutTracker>();
+
+export function getClientIp(req: Request): string {
+  const raw = req.ip || req.socket.remoteAddress || 'unknown';
+  return raw.replace(/^::ffff:/, '').trim() || 'unknown';
+}
+
+function pruneExpiredLockouts(now: number) {
+  if (ipLockouts.size < MAX_TRACKED_IPS) return;
+  for (const [key, tracker] of ipLockouts.entries()) {
+    const lockoutExpired = tracker.lockedUntil !== undefined && now >= tracker.lockedUntil;
+    const windowExpired = tracker.lockedUntil === undefined && now - tracker.lastAttemptAt > ATTEMPT_WINDOW_MS;
+    if (lockoutExpired || windowExpired) {
+      ipLockouts.delete(key);
+    }
   }
+}
+
+export function checkPinLockout(ip: string): PinLockoutStatus {
+  const now = Date.now();
+  const tracker = ipLockouts.get(ip);
+
+  if (!tracker) {
+    return {
+      locked: false,
+      remainingSeconds: 0,
+      remainingMinutes: 0,
+      failedAttempts: 0,
+      attemptsRemaining: LOGIN_MAX_ATTEMPTS,
+      maxAttempts: LOGIN_MAX_ATTEMPTS,
+    };
+  }
+
+  if (tracker.lockedUntil !== undefined) {
+    if (now < tracker.lockedUntil) {
+      const remainingMs = tracker.lockedUntil - now;
+      return {
+        locked: true,
+        remainingSeconds: Math.ceil(remainingMs / 1000),
+        remainingMinutes: Math.ceil(remainingMs / 60000),
+        lockedUntil: tracker.lockedUntil,
+        failedAttempts: tracker.failedAttempts,
+        attemptsRemaining: 0,
+        maxAttempts: LOGIN_MAX_ATTEMPTS,
+      };
+    }
+    ipLockouts.delete(ip);
+    return {
+      locked: false,
+      remainingSeconds: 0,
+      remainingMinutes: 0,
+      failedAttempts: 0,
+      attemptsRemaining: LOGIN_MAX_ATTEMPTS,
+      maxAttempts: LOGIN_MAX_ATTEMPTS,
+    };
+  }
+
+  if (now - tracker.lastAttemptAt > ATTEMPT_WINDOW_MS) {
+    ipLockouts.delete(ip);
+    return {
+      locked: false,
+      remainingSeconds: 0,
+      remainingMinutes: 0,
+      failedAttempts: 0,
+      attemptsRemaining: LOGIN_MAX_ATTEMPTS,
+      maxAttempts: LOGIN_MAX_ATTEMPTS,
+    };
+  }
+
+  return {
+    locked: false,
+    remainingSeconds: 0,
+    remainingMinutes: 0,
+    failedAttempts: tracker.failedAttempts,
+    attemptsRemaining: Math.max(0, LOGIN_MAX_ATTEMPTS - tracker.failedAttempts),
+    maxAttempts: LOGIN_MAX_ATTEMPTS,
+  };
+}
+
+export function recordFailedPinAttempt(ip: string): PinLockoutStatus {
+  const now = Date.now();
+  pruneExpiredLockouts(now);
+
+  const current = checkPinLockout(ip);
+  if (current.locked) {
+    return current;
+  }
+
+  const failedAttempts = current.failedAttempts + 1;
+  const tracker: LockoutTracker = {
+    failedAttempts,
+    lastAttemptAt: now,
+  };
+
+  if (failedAttempts >= LOGIN_MAX_ATTEMPTS) {
+    tracker.lockedUntil = now + LOGIN_LOCKOUT_MS;
+    ipLockouts.set(ip, tracker);
+    console.warn(`[Security] IP ${ip} locked out for 3 minutes after ${LOGIN_MAX_ATTEMPTS} failed PIN attempts.`);
+    return {
+      locked: true,
+      remainingSeconds: Math.ceil(LOGIN_LOCKOUT_MS / 1000),
+      remainingMinutes: Math.ceil(LOGIN_LOCKOUT_MS / 60000),
+      lockedUntil: tracker.lockedUntil,
+      failedAttempts,
+      attemptsRemaining: 0,
+      maxAttempts: LOGIN_MAX_ATTEMPTS,
+    };
+  }
+
   ipLockouts.set(ip, tracker);
+  return {
+    locked: false,
+    remainingSeconds: 0,
+    remainingMinutes: 0,
+    failedAttempts,
+    attemptsRemaining: LOGIN_MAX_ATTEMPTS - failedAttempts,
+    maxAttempts: LOGIN_MAX_ATTEMPTS,
+  };
 }
 
 export function clearPinLockout(ip: string) {

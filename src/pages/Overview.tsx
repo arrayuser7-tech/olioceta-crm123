@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   LineChart, Line, BarChart, Bar, PieChart, Pie, Cell,
@@ -17,6 +17,16 @@ import {
   getTotalWonRevenue, getWonDeals, getPendingPipelineValue,
   getConversionRate, getRevenueChartData, getContactedLeads, getFollowUpLeads,
 } from '@/utils/crmCalculations';
+import {
+  useReactiveNow,
+  parseLocalDate,
+  filterLeadsByPeriod,
+  filterAppointmentsByPeriod,
+  filterDealsByPeriod,
+  filterCostsByPeriod,
+  getFilteredCostsData,
+} from '@/utils/dateFilters';
+import { playSound } from '@/services/audio/AudioManager';
 
 // ─── Design Tokens ───
 const THEME = {
@@ -170,6 +180,18 @@ export default function Overview() {
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
   const [selectedAppointmentId, setSelectedAppointmentId] = useState<string | null>(null);
 
+  const playEntrance = state.playDashboardEntrance;
+  const [chartsReady, setChartsReady] = useState(() => !state.playDashboardEntrance);
+
+  useEffect(() => {
+    if (chartsReady) return;
+    const delay = window.innerWidth >= 1024 ? 2440 : 960;
+    const timer = window.setTimeout(() => {
+      setChartsReady(true);
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [chartsReady]);
+
   const activeLead = useMemo(() => {
     return selectedLeadId ? state.leads.find(l => l.id === selectedLeadId) || null : null;
   }, [selectedLeadId, state.leads]);
@@ -181,6 +203,7 @@ export default function Overview() {
   const handleUpdateLeadTemperature = (lead: Lead, temp: LeadTemperature) => {
     const updated: Lead = { ...lead, temperature: temp };
     dispatch({ type: 'UPDATE_LEAD', lead: updated });
+    playSound('leads.stageChange');
   };
 
   const handleUpdateAppointmentStatus = (apt: Appointment, status: AppointmentStatus) => {
@@ -190,64 +213,61 @@ export default function Overview() {
       outcome: status === 'completed' && !apt.outcome ? 'Consultation completed successfully.' : apt.outcome,
     };
     dispatch({ type: 'UPDATE_APPOINTMENT', appointment: updated });
+    if (status === 'completed') {
+      playSound('appointments.completed');
+    } else if (status === 'cancelled') {
+      playSound('appointments.cancelled');
+    } else if (status === 'no_show') {
+      playSound('notifications.warning');
+    } else {
+      playSound('appointments.rescheduled');
+    }
   };
 
-  // Canonical calculations derived directly from centralized state
-  const totalWonRevenue = useMemo(() => getTotalWonRevenue(state.deals), [state.deals]);
-  const wonDeals = useMemo(() => getWonDeals(state.deals), [state.deals]);
-  const pendingPipeline = useMemo(() => getPendingPipelineValue(state.deals), [state.deals]);
-  const totalExpenses = useMemo(() => state.costs.reduce((sum, c) => sum + (c.amount || 0), 0), [state.costs]);
-  const conversionRate = useMemo(() => getConversionRate(wonDeals.length, state.leads.length), [wonDeals.length, state.leads.length]);
+  const now = useReactiveNow();
+  const liveTimeNow = useReactiveNow('minute');
+  const currentMonthLabel = now.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+  const priorMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const priorMonthLabel = priorMonthDate.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+  const currentYearLabel = now.getFullYear();
+
+  // Period-filtered datasets reactive to both dateRange and current month rollover
+  const periodLeads = useMemo(() => filterLeadsByPeriod(state.leads, dateRange, now), [state.leads, dateRange, now]);
+  const periodAppointments = useMemo(() => filterAppointmentsByPeriod(state.appointments, dateRange, now), [state.appointments, dateRange, now]);
+  const periodDeals = useMemo(() => filterDealsByPeriod(state.deals, dateRange, now), [state.deals, dateRange, now]);
+  const periodCosts = useMemo(() => filterCostsByPeriod(state.costs, dateRange, now), [state.costs, dateRange, now]);
+
+  // Canonical calculations derived from period-filtered state
+  const totalWonRevenue = useMemo(() => getTotalWonRevenue(periodDeals), [periodDeals]);
+  const wonDeals = useMemo(() => getWonDeals(periodDeals), [periodDeals]);
+  const pendingDealsCount = useMemo(() => periodDeals.filter(d => d.status === 'pending').length, [periodDeals]);
+  const pendingPipeline = useMemo(() => getPendingPipelineValue(periodDeals), [periodDeals]);
+  const totalExpenses = useMemo(() => periodCosts.reduce((sum, c) => sum + (c.amount || 0), 0), [periodCosts]);
+  const conversionRate = useMemo(() => getConversionRate(wonDeals.length, periodLeads.length), [wonDeals.length, periodLeads.length]);
 
   const callsHandledCount = state.calls.length;
-  const contactedCount = useMemo(() => getContactedLeads(state.leads), [state.leads]);
-  const followUpCount = useMemo(() => getFollowUpLeads(state.leads), [state.leads]);
+  const contactedCount = useMemo(() => getContactedLeads(periodLeads), [periodLeads]);
+  const followUpCount = useMemo(() => getFollowUpLeads(periodLeads), [periodLeads]);
   const missedRecoveredCount = useMemo(() => {
     const missedOutcomes = new Set(['no_answer', 'voicemail', 'busy']);
     const missedLeadIds = new Set(
       state.calls.filter(c => missedOutcomes.has(c.outcome)).map(c => c.leadId)
     );
     if (missedLeadIds.size === 0) return 0;
-    return state.leads.filter(l => missedLeadIds.has(l.id) && l.pipelineStage !== 'leads').length;
-  }, [state.calls, state.leads]);
+    return periodLeads.filter(l => missedLeadIds.has(l.id) && l.pipelineStage !== 'leads').length;
+  }, [state.calls, periodLeads]);
   const exceptionsCount = useMemo(() => {
     const autoFails = state.automations.reduce((sum, a) => sum + (a.failedExecutions || 0), 0);
     const callFails = state.calls.filter(c => c.outcome === 'failed').length;
     return autoFails + callFails;
   }, [state.automations, state.calls]);
 
-  const now = new Date();
-  const currentMonthLabel = now.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
-  const priorMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-  const priorMonthLabel = priorMonthDate.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
-  const currentYearLabel = now.getFullYear();
+  const revenueData = useMemo(() => getRevenueChartData(state.deals, dateRange, now), [state.deals, dateRange, now]);
+  const costsData = useMemo(() => getFilteredCostsData(dateRange, state.costs, now), [dateRange, state.costs, now]);
 
-  const revenueData = useMemo(() => getRevenueChartData(state.deals, dateRange), [state.deals, dateRange]);
-  const costsData = useMemo(() => {
-    if (state.costs && state.costs.length > 0) {
-      const monthMap: Record<string, { month: string; total: number; ai: number; telephony: number; ads: number; other: number }> = {};
-      state.costs.forEach(c => {
-        const date = new Date(c.date || Date.now());
-        const mName = date.toLocaleString('default', { month: 'short' });
-        if (!monthMap[mName]) {
-          monthMap[mName] = { month: mName, total: 0, ai: 0, telephony: 0, ads: 0, other: 0 };
-        }
-        const amt = Number(c.amount) || 0;
-        monthMap[mName].total += amt;
-        const cat = (c.category || '').toLowerCase();
-        if (cat.includes('ai')) monthMap[mName].ai += amt;
-        else if (cat.includes('tel') || cat.includes('voice') || cat.includes('call')) monthMap[mName].telephony += amt;
-        else if (cat.includes('ad') || cat.includes('meta') || cat.includes('google')) monthMap[mName].ads += amt;
-        else monthMap[mName].other += amt;
-      });
-      return Object.values(monthMap);
-    }
-    return [];
-  }, [state.costs]);
-
-  // Compute live acquisition sources strictly from real state.leads
+  // Compute live acquisition sources strictly from period-filtered leads
   const leadsBySource = useMemo(() => {
-    if (!state.leads || state.leads.length === 0) return [];
+    if (!periodLeads || periodLeads.length === 0) return [];
 
     const sourceLabels: Record<string, string> = {
       meta_ads: 'Meta Ads',
@@ -260,13 +280,13 @@ export default function Overview() {
     };
 
     const counts: Record<string, number> = {};
-    state.leads.forEach(l => {
+    periodLeads.forEach(l => {
       const srcKey = l.source || 'website';
       const label = sourceLabels[srcKey] || srcKey.replace('_', ' ').replace(/\b\w/g, c => c.toUpperCase());
       counts[label] = (counts[label] || 0) + 1;
     });
 
-    const total = state.leads.length;
+    const total = periodLeads.length;
     return Object.entries(counts)
       .map(([source, count]) => ({
         source,
@@ -274,22 +294,22 @@ export default function Overview() {
         percentage: total > 0 ? Math.round((count / total) * 100) : 0,
       }))
       .sort((a, b) => b.count - a.count);
-  }, [state.leads]);
+  }, [periodLeads]);
 
-  // Funnel based on actual live leads, appointments, and won deals
+  // Funnel based on period-filtered leads, appointments, and won deals
   const funnelData = useMemo(() => {
-    const totalLeads = state.leads.length;
-    const contactedLeads = state.leads.filter(l =>
+    const totalLeads = periodLeads.length;
+    const contactedLeads = periodLeads.filter(l =>
       l.pipelineStage !== 'leads' || l.status !== 'new' || (l.stageHistory && l.stageHistory.length > 1)
     ).length;
 
-    const respondedLeads = state.leads.filter(l =>
+    const respondedLeads = periodLeads.filter(l =>
       ['responded', 'qualified', 'converted'].includes(l.status) ||
       ['responded', 'follow_up', 'meeting_booked', 'deal_won'].includes(l.pipelineStage) ||
       (l.stageHistory && l.stageHistory.some(s => ['responded', 'meeting_booked', 'deal_won'].includes(s)))
     ).length;
 
-    const apptCount = state.appointments.length;
+    const apptCount = periodAppointments.length;
     const wonCount = wonDeals.length;
 
     return [
@@ -299,22 +319,54 @@ export default function Overview() {
       { stage: 'Meeting Booked', count: apptCount },
       { stage: 'Deal Won', count: wonCount },
     ];
-  }, [state.leads, state.appointments.length, wonDeals.length]);
+  }, [periodLeads, periodAppointments.length, wonDeals.length]);
 
   const recentLeads = useMemo(() => {
-    const now = new Date();
-    const oneDayAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+    const oneDayAgo = new Date(liveTimeNow.getTime() - 24 * 60 * 60 * 1000);
     return state.leads
       .filter(l => new Date(l.dateReceived) >= oneDayAgo)
       .sort((a, b) => new Date(b.dateReceived).getTime() - new Date(a.dateReceived).getTime());
-  }, [state.leads]);
+  }, [state.leads, liveTimeNow]);
 
   const upcomingAppointments = useMemo(() => {
+    const nowMs = liveTimeNow.getTime();
+    const threeDaysAheadMs = nowMs + 3 * 24 * 60 * 60 * 1000;
+
+    const getAppointmentTimestamp = (dateStr?: string, timeStr?: string): number | null => {
+      const baseDate = parseLocalDate(dateStr);
+      if (!baseDate) return null;
+
+      const timeMatch = /(\d{1,2}):(\d{2})(?:\s*(AM|PM))?/i.exec((timeStr || '').trim());
+      if (timeMatch) {
+        let hours = Number(timeMatch[1]);
+        const minutes = Number(timeMatch[2]);
+        const meridiem = timeMatch[3]?.toUpperCase();
+        if (meridiem === 'PM' && hours < 12) hours += 12;
+        if (meridiem === 'AM' && hours === 12) hours = 0;
+
+        return new Date(
+          baseDate.getFullYear(),
+          baseDate.getMonth(),
+          baseDate.getDate(),
+          hours,
+          minutes,
+          0,
+          0,
+        ).getTime();
+      }
+
+      return baseDate.getTime();
+    };
+
     return state.appointments
-      .filter(a => a.status === 'upcoming')
-      .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
-      .slice(0, 3);
-  }, [state.appointments]);
+      .map(a => ({ appointment: a, ts: getAppointmentTimestamp(a.date, a.time) }))
+      .filter(({ appointment, ts }) => {
+        if (appointment.status !== 'upcoming' || ts === null) return false;
+        return ts >= nowMs && ts <= threeDaysAheadMs;
+      })
+      .sort((a, b) => (a.ts ?? 0) - (b.ts ?? 0))
+      .map(({ appointment }) => appointment);
+  }, [state.appointments, liveTimeNow]);
 
   const sourceLabels: Record<string, string> = {
     meta_ads: 'Meta Ads',
@@ -329,8 +381,21 @@ export default function Overview() {
   return (
     <div className="space-y-6 pb-8">
       {/* ─── Compact Polished Header ─── */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-2 border-b border-[#EDF0ED]">
-        <div>
+      <div
+        className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-2 border-b border-[#EDF0ED]"
+        style={
+          playEntrance
+            ? { animation: 'dash-fade-in 260ms ease-out var(--dash-header-delay) both' }
+            : undefined
+        }
+      >
+        <div
+          style={
+            playEntrance
+              ? { animation: 'dash-card-enter 280ms cubic-bezier(0.22, 1, 0.36, 1) var(--dash-header-delay) both' }
+              : undefined
+          }
+        >
           <h2 className="text-xl font-semibold text-[#171C19] tracking-[-0.02em]">
             Dashboard
           </h2>
@@ -340,7 +405,14 @@ export default function Overview() {
         </div>
 
         {/* Date Selector & Status Indicator */}
-        <div className="flex items-center gap-2">
+        <div
+          className="flex items-center gap-2"
+          style={
+            playEntrance
+              ? { animation: 'dash-card-enter 260ms cubic-bezier(0.22, 1, 0.36, 1) var(--dash-header-sub-delay) both' }
+              : undefined
+          }
+        >
           <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#EAF5EF] border border-[#087F5B]/20 text-[11px] font-medium text-[#075C46]">
             <span className="w-1.5 h-1.5 rounded-full bg-[#087F5B]" />
             <span>Telemetry Live</span>
@@ -349,7 +421,10 @@ export default function Overview() {
           <div className="relative">
             <select
               value={dateRange}
-              onChange={e => setDateRange(e.target.value)}
+              onChange={e => {
+                setDateRange(e.target.value);
+                playSound('charts.dateRange');
+              }}
               className="text-xs font-medium text-[#171C19] bg-white border border-[#E8ECE8] rounded-lg px-3 py-1.5 pr-7 appearance-none cursor-pointer focus:outline-none focus:border-[#087F5B] transition-colors"
             >
               <option value="current_month">Current Month ({currentMonthLabel})</option>
@@ -366,7 +441,15 @@ export default function Overview() {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Metric 1: Total Revenue Generated */}
         <div
-          onClick={() => navigate(`/deals?status=won&period=${dateRange}`)}
+          onClick={() => {
+            playSound('interface.buttonSecondary');
+            navigate(`/deals?status=won&period=${dateRange}`);
+          }}
+          style={
+            playEntrance
+              ? { animation: 'dash-card-enter 280ms cubic-bezier(0.22, 1, 0.36, 1) var(--dash-rev1-delay) both' }
+              : undefined
+          }
           className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-[0_1px_3px_rgba(23,28,25,0.03)] hover:border-[#087F5B] hover:shadow-md transition-all cursor-pointer group"
           title="Click to view all closed-won deals"
         >
@@ -396,7 +479,15 @@ export default function Overview() {
 
         {/* Metric 2: Pending Pipeline Potential */}
         <div
-          onClick={() => navigate(`/deals?status=pending&period=${dateRange}`)}
+          onClick={() => {
+            playSound('interface.buttonSecondary');
+            navigate(`/deals?status=pending&period=${dateRange}`);
+          }}
+          style={
+            playEntrance
+              ? { animation: 'dash-card-enter 280ms cubic-bezier(0.22, 1, 0.36, 1) var(--dash-rev2-delay) both' }
+              : undefined
+          }
           className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-[0_1px_3px_rgba(23,28,25,0.03)] hover:border-[#B7791F] hover:shadow-md transition-all relative overflow-hidden cursor-pointer group"
           title="Click to view pending pipeline deals"
         >
@@ -408,7 +499,7 @@ export default function Overview() {
               <ArrowUpRight size={13} className="text-[#B7791F] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
             </span>
             <span className="text-[11px] font-medium text-[#975A16] bg-[#FBF4E8] px-2 py-0.5 rounded border border-[#B7791F]/20 group-hover:bg-[#B7791F] group-hover:text-white transition-colors">
-              {state.deals.filter(d => d.status === 'pending').length} Awaiting Decision →
+              {pendingDealsCount} Awaiting Decision →
             </span>
           </div>
 
@@ -432,6 +523,11 @@ export default function Overview() {
         {/* New Leads */}
         <div
           onClick={() => navigate(`/leads?period=${dateRange}`)}
+          style={
+            playEntrance
+              ? { animation: 'dash-card-enter 250ms cubic-bezier(0.22, 1, 0.36, 1) var(--dash-metric-base) both' }
+              : undefined
+          }
           className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-[0_1px_2px_rgba(23,28,25,0.02)] hover:border-[#087F5B] hover:shadow-xs transition-all cursor-pointer group"
           title="Click to view all leads"
         >
@@ -443,7 +539,7 @@ export default function Overview() {
           </div>
           <div className="flex items-baseline justify-between">
             <span className="text-2xl font-semibold text-[#171C19] tracking-tight font-mono">
-              {state.leads.length}
+              {periodLeads.length}
             </span>
             <span className="text-[11px] font-medium text-[#16865D]">
               Active
@@ -455,6 +551,11 @@ export default function Overview() {
         {/* Appointments */}
         <div
           onClick={() => navigate(`/meetings?period=${dateRange}`)}
+          style={
+            playEntrance
+              ? { animation: 'dash-card-enter 250ms cubic-bezier(0.22, 1, 0.36, 1) calc(var(--dash-metric-base) + 45ms) both' }
+              : undefined
+          }
           className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-[0_1px_2px_rgba(23,28,25,0.02)] hover:border-[#087F5B] hover:shadow-xs transition-all cursor-pointer group"
           title="Click to view all appointments in schedule"
         >
@@ -466,7 +567,7 @@ export default function Overview() {
           </div>
           <div className="flex items-baseline justify-between">
             <span className="text-2xl font-semibold text-[#171C19] tracking-tight font-mono">
-              {state.appointments.length}
+              {periodAppointments.length}
             </span>
             <span className="text-[11px] text-[#737B75]">
               Booked
@@ -478,6 +579,11 @@ export default function Overview() {
         {/* Deals Won */}
         <div
           onClick={() => navigate(`/deals?status=won&period=${dateRange}`)}
+          style={
+            playEntrance
+              ? { animation: 'dash-card-enter 250ms cubic-bezier(0.22, 1, 0.36, 1) calc(var(--dash-metric-base) + 90ms) both' }
+              : undefined
+          }
           className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-[0_1px_2px_rgba(23,28,25,0.02)] hover:border-[#087F5B] hover:shadow-xs transition-all cursor-pointer group"
           title="Click to view all won deals"
         >
@@ -501,6 +607,11 @@ export default function Overview() {
         {/* Conversion Rate */}
         <div
           onClick={() => navigate(`/analytics?section=funnel&period=${dateRange}`)}
+          style={
+            playEntrance
+              ? { animation: 'dash-card-enter 250ms cubic-bezier(0.22, 1, 0.36, 1) calc(var(--dash-metric-base) + 135ms) both' }
+              : undefined
+          }
           className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-[0_1px_2px_rgba(23,28,25,0.02)] hover:border-[#087F5B] hover:shadow-xs transition-all cursor-pointer group"
           title="Click to open conversion & funnel analytics"
         >
@@ -524,6 +635,11 @@ export default function Overview() {
         {/* Total Expenses */}
         <div
           onClick={() => navigate(`/costs?period=${dateRange}`)}
+          style={
+            playEntrance
+              ? { animation: 'dash-card-enter 250ms cubic-bezier(0.22, 1, 0.36, 1) calc(var(--dash-metric-base) + 180ms) both' }
+              : undefined
+          }
           className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-[0_1px_2px_rgba(23,28,25,0.02)] hover:border-[#087F5B] hover:shadow-xs transition-all cursor-pointer group col-span-2 sm:col-span-1"
           title="Click to open Costs & Usage page"
         >
@@ -548,7 +664,14 @@ export default function Overview() {
       {/* ─── Analytics / Charts Grid ─── */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Chart 1: Revenue Trajectory Trend */}
-        <div className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-[0_1px_3px_rgba(23,28,25,0.02)]">
+        <div
+          className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-[0_1px_3px_rgba(23,28,25,0.02)]"
+          style={
+            playEntrance
+              ? { animation: 'dash-card-enter 260ms cubic-bezier(0.22, 1, 0.36, 1) var(--dash-chart1-delay) both' }
+              : undefined
+          }
+        >
           <div
             onClick={() => navigate(`/analytics?section=revenue&period=${dateRange}`)}
             className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 mb-3 border-b border-[#EDF0ED] cursor-pointer group"
@@ -574,38 +697,50 @@ export default function Overview() {
             onClick={() => navigate(`/deals?status=won&period=${dateRange}`)}
             title="Click chart to inspect Won Deals"
           >
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={revenueData} margin={{ top: 10, right: 15, bottom: 5, left: 5 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#EDF0ED" vertical={false} />
-                <XAxis
-                  dataKey="month"
-                  tick={{ fontSize: 11, fill: '#737B75' }}
-                  axisLine={{ stroke: '#E8ECE8' }}
-                  tickLine={false}
-                />
-                <YAxis
-                  tick={{ fontSize: 11, fill: '#737B75' }}
-                  axisLine={false}
-                  tickLine={false}
-                  tickFormatter={v => `$${(v / 1000).toFixed(0)}k`}
-                />
-                <Tooltip content={<CustomChartTooltip />} />
-                <Line
-                  type="monotone"
-                  dataKey="contractValue"
-                  name="Revenue Generated"
-                  stroke="#087F5B"
-                  strokeWidth={2.5}
-                  dot={{ r: 3.5, fill: '#087F5B' }}
-                  activeDot={{ r: 6 }}
-                />
-              </LineChart>
-            </ResponsiveContainer>
+            {chartsReady && (
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={revenueData} margin={{ top: 10, right: 15, bottom: 5, left: 5 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#EDF0ED" vertical={false} />
+                  <XAxis
+                    dataKey="month"
+                    tick={{ fontSize: 11, fill: '#737B75' }}
+                    axisLine={{ stroke: '#E8ECE8' }}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    tick={{ fontSize: 11, fill: '#737B75' }}
+                    axisLine={false}
+                    tickLine={false}
+                    tickFormatter={v => `$${(v / 1000).toFixed(0)}k`}
+                  />
+                  <Tooltip content={<CustomChartTooltip />} />
+                  <Line
+                    type="monotone"
+                    dataKey="contractValue"
+                    name="Revenue Generated"
+                    stroke="#087F5B"
+                    strokeWidth={2.5}
+                    dot={{ r: 3.5, fill: '#087F5B' }}
+                    activeDot={{ r: 6 }}
+                    animationBegin={0}
+                    animationDuration={360}
+                    animationEasing="ease-out"
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            )}
           </div>
         </div>
 
         {/* Chart 2: Leads by Source */}
-        <div className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-[0_1px_3px_rgba(23,28,25,0.02)]">
+        <div
+          className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-[0_1px_3px_rgba(23,28,25,0.02)]"
+          style={
+            playEntrance
+              ? { animation: 'dash-card-enter 260ms cubic-bezier(0.22, 1, 0.36, 1) var(--dash-chart2-delay) both' }
+              : undefined
+          }
+        >
           <div className="flex items-center justify-between pb-4 mb-3 border-b border-[#EDF0ED]">
             <div
               onClick={() => navigate(`/analytics?section=acquisition&period=${dateRange}`)}
@@ -624,7 +759,7 @@ export default function Overview() {
               className="text-[11px] text-[#737B75] bg-[#F5F6F4] hover:bg-[#EAF5EF] hover:text-[#087F5B] hover:border-[#087F5B]/30 px-2.5 py-1 rounded-lg border border-[#E8ECE8] transition-all cursor-pointer font-medium"
               title="Click to view all leads"
             >
-              {state.leads.length} Leads →
+              {periodLeads.length} Leads →
             </button>
           </div>
 
@@ -637,38 +772,54 @@ export default function Overview() {
           ) : (
             <div className="min-h-[260px] sm:h-64 flex flex-col sm:flex-row items-center gap-4 sm:gap-6 py-2">
               <div className="w-full sm:w-1/2 h-48 sm:h-full cursor-pointer shrink-0" title="Click slice to filter leads by source">
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
-                    <Pie
-                      data={leadsBySource}
-                      dataKey="count"
-                      nameKey="source"
-                      cx="50%"
-                      cy="50%"
-                      outerRadius={75}
-                      innerRadius={46}
-                      paddingAngle={2}
-                      onClick={(entry: any) => {
-                        if (entry && entry.source) {
-                          navigate(`/leads?source=${getSourceKey(entry.source)}&period=${dateRange}`);
-                        }
-                      }}
-                    >
-                      {leadsBySource.map((_, i) => (
-                        <Cell key={i} fill={SOURCE_PALETTE[i % SOURCE_PALETTE.length]} />
-                      ))}
-                    </Pie>
-                    <Tooltip content={<CustomChartTooltip />} />
-                  </PieChart>
-                </ResponsiveContainer>
+                {chartsReady && (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <PieChart>
+                      <Pie
+                        data={leadsBySource}
+                        dataKey="count"
+                        nameKey="source"
+                        cx="50%"
+                        cy="50%"
+                        outerRadius={75}
+                        innerRadius={46}
+                        paddingAngle={2}
+                        animationBegin={40}
+                        animationDuration={360}
+                        animationEasing="ease-out"
+                        onClick={(entry: any) => {
+                          if (entry && entry.source) {
+                            playSound('charts.pointSelect');
+                            navigate(`/leads?source=${getSourceKey(entry.source)}&period=${dateRange}`);
+                          }
+                        }}
+                      >
+                        {leadsBySource.map((_, i) => (
+                          <Cell key={i} fill={SOURCE_PALETTE[i % SOURCE_PALETTE.length]} />
+                        ))}
+                      </Pie>
+                      <Tooltip content={<CustomChartTooltip />} />
+                    </PieChart>
+                  </ResponsiveContainer>
+                )}
               </div>
 
               {/* Custom Clean Legend List (Clickable rows, responsive wrap) */}
               <div className="w-full sm:w-1/2 space-y-1 text-xs">
-                {leadsBySource.map((item, i) => (
+                {chartsReady && leadsBySource.map((item, i) => (
                   <div
                     key={item.source}
-                    onClick={() => navigate(`/leads?source=${getSourceKey(item.source)}&period=${dateRange}`)}
+                    onClick={() => {
+                      playSound('charts.pointSelect');
+                      navigate(`/leads?source=${getSourceKey(item.source)}&period=${dateRange}`);
+                    }}
+                    style={
+                      playEntrance
+                        ? {
+                            animation: `dash-nav-item 200ms cubic-bezier(0.22, 1, 0.36, 1) ${240 + i * 40}ms both`,
+                          }
+                        : undefined
+                    }
                     className="flex items-center justify-between py-1.5 px-2 rounded-lg hover:bg-[#F5F6F4] border-b border-[#EDF0ED] last:border-0 cursor-pointer group transition-colors"
                     title={`Filter leads by ${item.source}`}
                   >
@@ -692,7 +843,14 @@ export default function Overview() {
         </div>
 
         {/* Chart 3: Monthly Costs */}
-        <div className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-[0_1px_3px_rgba(23,28,25,0.02)]">
+        <div
+          className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-[0_1px_3px_rgba(23,28,25,0.02)]"
+          style={
+            playEntrance
+              ? { animation: 'dash-card-enter 260ms cubic-bezier(0.22, 1, 0.36, 1) var(--dash-lower-delay) both' }
+              : undefined
+          }
+        >
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 mb-3 border-b border-[#EDF0ED]">
             <div
               onClick={() => navigate(`/costs?period=${dateRange}`)}
@@ -772,7 +930,14 @@ export default function Overview() {
         </div>
 
         {/* Chart 4: Lead Conversion Funnel */}
-        <div className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-[0_1px_3px_rgba(23,28,25,0.02)]">
+        <div
+          className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-[0_1px_3px_rgba(23,28,25,0.02)]"
+          style={
+            playEntrance
+              ? { animation: 'dash-card-enter 260ms cubic-bezier(0.22, 1, 0.36, 1) calc(var(--dash-lower-delay) + 60ms) both' }
+              : undefined
+          }
+        >
           <div className="flex items-center justify-between pb-4 mb-3 border-b border-[#EDF0ED]">
             <div
               onClick={() => navigate('/pipeline')}
@@ -823,6 +988,7 @@ export default function Overview() {
                   className="cursor-pointer"
                   onClick={(entry: any) => {
                     if (!entry) return;
+                    playSound('charts.pointSelect');
                     const stage = entry.stage;
                     if (stage === 'Leads') navigate(`/leads?period=${dateRange}`);
                     else if (stage === 'Contacted' || stage === 'Responded') navigate('/pipeline');
@@ -853,7 +1019,14 @@ export default function Overview() {
       {/* ─── Recent Activity Section ─── */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Recent Leads (24 Hours) */}
-        <div className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-[0_1px_3px_rgba(23,28,25,0.02)]">
+        <div
+          className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-[0_1px_3px_rgba(23,28,25,0.02)]"
+          style={
+            playEntrance
+              ? { animation: 'dash-card-enter 260ms cubic-bezier(0.22, 1, 0.36, 1) calc(var(--dash-lower-delay) + 120ms) both' }
+              : undefined
+          }
+        >
           <div className="flex items-center justify-between pb-3 mb-3 border-b border-[#EDF0ED]">
             <div>
               <h3 className="text-sm font-semibold text-[#171C19]">Recent Inquiries (Last 24 Hours)</h3>
@@ -920,11 +1093,18 @@ export default function Overview() {
         </div>
 
         {/* Upcoming Appointments */}
-        <div className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-[0_1px_3px_rgba(23,28,25,0.02)]">
+        <div
+          className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-[0_1px_3px_rgba(23,28,25,0.02)]"
+          style={
+            playEntrance
+              ? { animation: 'dash-card-enter 260ms cubic-bezier(0.22, 1, 0.36, 1) calc(var(--dash-lower-delay) + 180ms) both' }
+              : undefined
+          }
+        >
           <div className="flex items-center justify-between pb-3 mb-3 border-b border-[#EDF0ED]">
             <div>
               <h3 className="text-sm font-semibold text-[#171C19]">Upcoming Appointments</h3>
-              <p className="text-xs text-[#737B75]">Next confirmed customer consultations</p>
+              <p className="text-xs text-[#737B75]">Scheduled within the next 3 days</p>
             </div>
             <button
               type="button"
@@ -938,9 +1118,9 @@ export default function Overview() {
           </div>
 
           {upcomingAppointments.length === 0 ? (
-            <p className="text-xs text-[#9AA19B] py-8 text-center">No upcoming appointments on schedule.</p>
+            <p className="text-xs text-[#9AA19B] py-8 text-center">No upcoming appointments within the next 3 days.</p>
           ) : (
-            <div className="divide-y divide-[#EDF0ED]">
+            <div className="divide-y divide-[#EDF0ED] max-h-[280px] overflow-y-auto">
               {upcomingAppointments.map(apt => (
                 <button
                   key={apt.id}
@@ -962,7 +1142,7 @@ export default function Overview() {
                   <div className="flex items-center gap-3 shrink-0">
                     <div className="text-right">
                       <p className="text-xs font-medium text-[#171C19] font-mono">
-                        {new Date(apt.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
+                        {(parseLocalDate(apt.date) || new Date(apt.date)).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
                       </p>
                       <p className="text-[11px] text-[#737B75] font-mono">{apt.time}</p>
                     </div>
@@ -976,7 +1156,14 @@ export default function Overview() {
       </div>
 
       {/* ─── AI Operational Telemetry ─── */}
-      <div className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-[0_1px_3px_rgba(23,28,25,0.02)]">
+      <div
+        className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-[0_1px_3px_rgba(23,28,25,0.02)]"
+        style={
+          playEntrance
+            ? { animation: 'dash-card-enter 260ms cubic-bezier(0.22, 1, 0.36, 1) calc(var(--dash-lower-delay) + 220ms) both' }
+            : undefined
+        }
+      >
         <div className="flex items-center justify-between pb-3 mb-3 border-b border-[#EDF0ED]">
           <div>
             <h3 className="text-sm font-semibold text-[#171C19]">AI Autonomous Operations</h3>
@@ -1299,7 +1486,7 @@ export default function Overview() {
                   <span className="text-[10px] font-semibold uppercase tracking-wider">Date & Time</span>
                 </div>
                 <p className="text-xs font-medium text-[#171C19] font-mono">
-                  {new Date(activeAppointment.date).toLocaleDateString('en-US', {
+                  {(parseLocalDate(activeAppointment.date) || new Date(activeAppointment.date)).toLocaleDateString('en-US', {
                     weekday: 'short',
                     month: 'short',
                     day: 'numeric',

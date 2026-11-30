@@ -14,11 +14,13 @@ import {
 import { Toast } from '@/components/ui';
 import {
   TimePeriod,
+  useReactiveNow,
   getDateRange,
   getFilteredCostsData,
   filterLeadsByPeriod,
   filterAppointmentsByPeriod,
   filterDealsByPeriod,
+  filterCostsByPeriod,
 } from '@/utils/dateFilters';
 import {
   getTotalWonRevenue,
@@ -26,27 +28,45 @@ import {
   getRevenueChartData,
   formatCurrency as fmt,
 } from '@/utils/crmCalculations';
+import { playSound } from '@/services/audio/AudioManager';
 
 const PIE_COLORS = ['#087F5B', '#12B886', '#20C997', '#63E6BE', '#A9E34B', '#82C91E'];
 
+const VALID_ANALYTICS_PERIODS = ['current_month', 'prior_month', 'last_quarter', 'year_to_date', 'yearly'] as const;
+
+function normalizeAnalyticsPeriod(raw: string | null): TimePeriod {
+  if (!raw) return 'current_month';
+  if (raw === 'previous_month') return 'prior_month';
+  if (raw === 'last_3_months') return 'last_quarter';
+  if ((VALID_ANALYTICS_PERIODS as readonly string[]).includes(raw)) {
+    return raw as TimePeriod;
+  }
+  return 'current_month';
+}
+
+function escapeCsvCell(value: unknown): string {
+  const str = String(value ?? '');
+  const isNumeric = /^-?\d+(\.\d+)?$/.test(str);
+  const safe = !isNumeric && /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  if (/[",\n\r]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
+}
+
 export default function Analytics() {
   const { state } = useCRM();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams] = useSearchParams();
   const sectionParam = searchParams.get('section');
   const periodParam = searchParams.get('period');
 
-  const [timePeriod, setTimePeriod] = useState<TimePeriod>(() => {
-    if (periodParam && ['current_month', 'year_to_date', 'yearly'].includes(periodParam)) {
-      return periodParam as TimePeriod;
-    }
-    return 'current_month';
-  });
+  const [timePeriod, setTimePeriod] = useState<TimePeriod>(() => normalizeAnalyticsPeriod(periodParam));
   const [attributionModel, setAttributionModel] = useState<'first_touch' | 'last_touch'>('first_touch');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   useEffect(() => {
-    if (periodParam && ['current_month', 'year_to_date', 'yearly'].includes(periodParam)) {
-      setTimePeriod(periodParam as TimePeriod);
+    if (periodParam) {
+      setTimePeriod(normalizeAnalyticsPeriod(periodParam));
     }
   }, [periodParam]);
 
@@ -71,37 +91,28 @@ export default function Analytics() {
     }
   }, [sectionParam]);
 
+  const now = useReactiveNow();
+
   // Period-driven dataset calculations
-  const activeDateRange = useMemo(() => getDateRange(timePeriod), [timePeriod]);
-  const revenueData = useMemo(() => getRevenueChartData(state.deals, timePeriod), [state.deals, timePeriod]);
-  const costsData = useMemo(() => getFilteredCostsData(timePeriod, state.costs), [timePeriod, state.costs]);
+  const activeDateRange = useMemo(() => getDateRange(timePeriod, now), [timePeriod, now]);
+  const revenueData = useMemo(() => getRevenueChartData(state.deals, timePeriod, now), [state.deals, timePeriod, now]);
+  const costsData = useMemo(() => getFilteredCostsData(timePeriod, state.costs, now), [timePeriod, state.costs, now]);
 
-  // Dynamic metrics based on timePeriod
-  const periodLeads = useMemo(() => filterLeadsByPeriod(state.leads, timePeriod), [state.leads, timePeriod]);
-  const periodAppointments = useMemo(() => filterAppointmentsByPeriod(state.appointments, timePeriod), [state.appointments, timePeriod]);
-  const periodDeals = useMemo(() => filterDealsByPeriod(state.deals, timePeriod), [state.deals, timePeriod]);
+  // Dynamic metrics based on timePeriod and reactive clock
+  const periodLeads = useMemo(() => filterLeadsByPeriod(state.leads, timePeriod, now), [state.leads, timePeriod, now]);
+  const periodAppointments = useMemo(() => filterAppointmentsByPeriod(state.appointments, timePeriod, now), [state.appointments, timePeriod, now]);
+  const periodDeals = useMemo(() => filterDealsByPeriod(state.deals, timePeriod, now), [state.deals, timePeriod, now]);
+  const periodCosts = useMemo(() => filterCostsByPeriod(state.costs, timePeriod, now), [state.costs, timePeriod, now]);
 
-  // Canonical Revenue aggregates
-  const totalRevenue = useMemo(() => {
-    // If period-specific won deals exist, use them, otherwise use all won deals
-    const periodWon = getTotalWonRevenue(periodDeals);
-    return periodWon > 0 ? periodWon : getTotalWonRevenue(state.deals);
-  }, [periodDeals, state.deals]);
-
-  const pendingPipeline = useMemo(() => getPendingPipelineValue(state.deals), [state.deals]);
-
-  const totalExpenses = useMemo(() => {
-    if (state.costs && state.costs.length > 0) {
-      return state.costs.reduce((sum, c) => sum + (Number(c.amount) || 0), 0);
-    }
-    return costsData.reduce((acc, c) => acc + c.total, 0);
-  }, [state.costs, costsData]);
+  // Canonical Revenue aggregates strictly for active period
+  const totalRevenue = useMemo(() => getTotalWonRevenue(periodDeals), [periodDeals]);
+  const pendingPipeline = useMemo(() => getPendingPipelineValue(periodDeals), [periodDeals]);
+  const totalExpenses = useMemo(() => periodCosts.reduce((sum, c) => sum + (Number(c.amount) || 0), 0), [periodCosts]);
 
   // Channel attribution data from filtered leads
   const sourceData = useMemo(() => {
     const counts: Record<string, number> = {};
-    const leadList = periodLeads.length > 0 ? periodLeads : state.leads;
-    leadList.forEach(l => {
+    periodLeads.forEach(l => {
       const src = (attributionModel === 'first_touch' ? l.firstTouchSource : l.lastTouchSource) || l.source || 'Other';
       counts[src] = (counts[src] || 0) + 1;
     });
@@ -109,17 +120,16 @@ export default function Analytics() {
       source: source.replace('_', ' ').replace(/\b\w/g, c => c.toUpperCase()),
       count,
     }));
-  }, [periodLeads, state.leads, attributionModel]);
+  }, [periodLeads, attributionModel]);
 
-  // Funnel breakdown from actual leads, appointments, and deals
+  // Funnel breakdown from period leads, appointments, and deals
   const funnelData = useMemo(() => {
-    const leadList = periodLeads.length > 0 ? periodLeads : state.leads;
-    const leadCount = leadList.length;
-    const engagedCount = leadList.filter(l =>
+    const leadCount = periodLeads.length;
+    const engagedCount = periodLeads.filter(l =>
       l.status !== 'new' || l.pipelineStage !== 'leads' || (l.stageHistory && l.stageHistory.length > 1)
     ).length;
-    const apptCount = periodAppointments.length > 0 ? periodAppointments.length : state.appointments.length;
-    const closedCount = (periodDeals.length > 0 ? periodDeals : state.deals).filter(d => d.status === 'won').length;
+    const apptCount = periodAppointments.length;
+    const closedCount = periodDeals.filter(d => d.status === 'won').length;
 
     return [
       { stage: 'Total Inquiries', count: leadCount },
@@ -127,17 +137,17 @@ export default function Analytics() {
       { stage: 'Consultation Booked', count: apptCount },
       { stage: 'Contract Won', count: closedCount },
     ];
-  }, [periodLeads, periodAppointments, periodDeals, state.leads, state.appointments, state.deals]);
+  }, [periodLeads, periodAppointments, periodDeals]);
 
-  // Response time, velocity, and conversion rate metrics derived from live state
+  // Response time, velocity, and conversion rate metrics derived from period-filtered live state
   const { responseMetrics, conversionRatesChartData } = useMemo(() => {
-    const activeLeads = periodLeads.length > 0 ? periodLeads : state.leads;
-    const activeAppts = periodAppointments.length > 0 ? periodAppointments : state.appointments;
-    const activeDeals = periodDeals.length > 0 ? periodDeals : state.deals;
+    const activeLeads = periodLeads;
+    const activeAppts = periodAppointments;
+    const activeDeals = periodDeals;
 
     // Map won deals by leadId
     const wonDealsByLeadId = new Map<string, (typeof state.deals)[number]>();
-    [...activeDeals, ...state.deals]
+    activeDeals
       .filter(d => d.status === 'won' && d.leadId)
       .forEach(d => {
         if (!wonDealsByLeadId.has(d.leadId)) {
@@ -225,7 +235,107 @@ export default function Analytics() {
     };
   }, [periodAppointments, periodDeals, periodLeads, state.appointments, state.deals, state.leads]);
 
-  const wonDealsCount = useMemo(() => state.deals.filter(d => d.status === 'won').length, [state.deals]);
+  const wonDealsCount = useMemo(() => periodDeals.filter(d => d.status === 'won').length, [periodDeals]);
+
+  const handleExportCSV = () => {
+    const rows: unknown[][] = [];
+    const addSection = (title: string, headers: string[], bodyRows: unknown[][]) => {
+      if (rows.length > 0) rows.push([]);
+      rows.push([title]);
+      rows.push(headers);
+      bodyRows.forEach(r => rows.push(r));
+    };
+
+    const dateStamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const cpl = totalExpenses / (periodLeads.length || 1);
+    const cpa = totalExpenses / (periodAppointments.length || 1);
+    const cac = totalExpenses / (wonDealsCount || 1);
+
+    addSection(
+      'Analytics Summary',
+      ['Metric', 'Value'],
+      [
+        ['Reporting Window', activeDateRange.label],
+        ['Period Filter', timePeriod],
+        ['Attribution Model', attributionModel === 'first_touch' ? 'First-Touch' : 'Last-Touch'],
+        ['Exported Date', dateStamp],
+        ['Revenue Generated ($)', totalRevenue.toFixed(2)],
+        ['Pipeline Potential ($)', pendingPipeline.toFixed(2)],
+        ['Total Expenses ($)', totalExpenses.toFixed(2)],
+        ['Leads in Period', periodLeads.length],
+        ['Booked Appointments in Period', periodAppointments.length],
+        ['Closed-Won Deals in Period', wonDealsCount],
+      ],
+    );
+
+    addSection(
+      'Speed & Conversion Metrics',
+      ['Metric', 'Value', 'Details'],
+      responseMetrics.map(m => [m.label, m.value, m.desc]),
+    );
+
+    addSection(
+      'Monthly Revenue Generated',
+      ['Period', 'Revenue Generated ($)'],
+      revenueData.map(r => [r.month, Number(r.contractValue || 0).toFixed(2)]),
+    );
+
+    const funnelMax = funnelData[0]?.count || 1;
+    addSection(
+      'Lead Conversion Funnel',
+      ['Stage', 'Count', 'Share of Inquiries (%)'],
+      funnelData.map(item => [
+        item.stage,
+        item.count,
+        `${Math.round((item.count / funnelMax) * 100)}%`,
+      ]),
+    );
+
+    addSection(
+      `Acquisition Attribution (${attributionModel === 'first_touch' ? 'First-Touch' : 'Last-Touch'})`,
+      ['Channel', 'Inquiries'],
+      sourceData.length > 0 ? sourceData.map(s => [s.source, s.count]) : [['No leads in period', 0]],
+    );
+
+    addSection(
+      'Customer Acquisition Cost (CAC) Efficiency',
+      ['Metric', 'Cost ($)', 'Context'],
+      [
+        ['Blended Cost per Lead', cpl.toFixed(2), `${periodLeads.length} leads in period`],
+        ['Cost per Booked Appointment', cpa.toFixed(2), `${periodAppointments.length} appointments in period`],
+        ['Cost per Closed-Won Deal', cac.toFixed(2), `${wonDealsCount} won deals on ${fmt(totalRevenue)} revenue`],
+      ],
+    );
+
+    if (costsData.length > 0) {
+      addSection(
+        'Operating Expenses Breakdown',
+        ['Month', 'AI & Usage ($)', 'Telephony ($)', 'Ad Spend ($)', 'Other ($)', 'Total ($)'],
+        costsData.map(c => [
+          c.month,
+          Number(c.ai || 0).toFixed(2),
+          Number(c.telephony || 0).toFixed(2),
+          Number(c.ads || 0).toFixed(2),
+          Number(c.other || 0).toFixed(2),
+          Number(c.total || 0).toFixed(2),
+        ]),
+      );
+    }
+
+    const csvContent = '\uFEFF' + rows.map(row => row.map(escapeCsvCell).join(',')).join('\r\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', `analytics_report_${timePeriod}_${dateStamp}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+    playSound('analytics.reportExported');
+    setToastMessage(`Analytics report (${activeDateRange.label}) exported as CSV`);
+  };
 
   return (
     <div className="space-y-6">
@@ -237,27 +347,38 @@ export default function Analytics() {
             Revenue generation, multi-touch attribution, and operational unit economics
           </p>
         </div>
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           {/* Period selector */}
-          <div className="flex items-center bg-white p-1 rounded-xl border border-surface-200/70 shadow-xs text-xs font-medium">
-            {(['current_month', 'year_to_date', 'yearly'] as const).map(p => (
+          <div className="flex flex-wrap items-center bg-white p-1 rounded-xl border border-surface-200/70 shadow-xs text-xs font-medium">
+            {VALID_ANALYTICS_PERIODS.map(p => (
               <button
                 key={p}
-                onClick={() => setTimePeriod(p)}
+                onClick={() => {
+                  if (timePeriod !== p) playSound('charts.dateRange');
+                  setTimePeriod(p);
+                }}
                 className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
                   timePeriod === p
                     ? 'bg-[#087F5B] text-white shadow-xs font-semibold'
                     : 'text-surface-600 hover:text-surface-900'
                 }`}
               >
-                {p === 'current_month' ? 'Current Month' : p === 'year_to_date' ? 'Year to Date' : 'Full Year'}
+                {p === 'current_month'
+                  ? 'Current Month'
+                  : p === 'prior_month'
+                  ? 'Prior Month'
+                  : p === 'last_quarter'
+                  ? 'Last 3 Months'
+                  : p === 'year_to_date'
+                  ? 'Year to Date'
+                  : 'Full Year'}
               </button>
             ))}
           </div>
 
           <button
-            onClick={() => setToastMessage(`Analytics report (${activeDateRange.label}) exported as CSV`)}
-            className="btn-secondary text-xs sm:text-sm py-2"
+            onClick={handleExportCSV}
+            className="btn-secondary text-xs sm:text-sm py-2 cursor-pointer"
           >
             <Download size={14} />
             <span>Export CSV</span>
@@ -427,7 +548,10 @@ export default function Analytics() {
             {/* Model switcher */}
             <div className="flex bg-surface-100 p-0.5 rounded-lg text-[11px] font-medium">
               <button
-                onClick={() => setAttributionModel('first_touch')}
+                onClick={() => {
+                  if (attributionModel !== 'first_touch') playSound('charts.filter');
+                  setAttributionModel('first_touch');
+                }}
                 className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${
                   attributionModel === 'first_touch' ? 'bg-white text-surface-900 shadow-xs font-semibold' : 'text-surface-500'
                 }`}
@@ -435,7 +559,10 @@ export default function Analytics() {
                 First-Touch
               </button>
               <button
-                onClick={() => setAttributionModel('last_touch')}
+                onClick={() => {
+                  if (attributionModel !== 'last_touch') playSound('charts.filter');
+                  setAttributionModel('last_touch');
+                }}
                 className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${
                   attributionModel === 'last_touch' ? 'bg-white text-surface-900 shadow-xs font-semibold' : 'text-surface-500'
                 }`}
@@ -485,19 +612,19 @@ export default function Analytics() {
           <div className="p-4 rounded-xl bg-surface-50/80 border border-surface-200/70">
             <span className="text-xs text-surface-500 block mb-1">Blended Cost per Lead</span>
             <span className="text-2xl font-bold text-surface-900 font-mono">
-              ${(totalExpenses / (periodLeads.length || state.leads.length || 1)).toFixed(2)}
+              ${(totalExpenses / (periodLeads.length || 1)).toFixed(2)}
             </span>
             <span className="text-[11px] text-surface-500 block mt-1">
-              {periodLeads.length || state.leads.length} total leads tracked
+              {periodLeads.length} leads in period
             </span>
           </div>
           <div className="p-4 rounded-xl bg-surface-50/80 border border-surface-200/70">
             <span className="text-xs text-surface-500 block mb-1">Cost per Booked Appointment</span>
             <span className="text-2xl font-bold text-surface-900 font-mono">
-              ${(totalExpenses / (periodAppointments.length || state.appointments.length || 1)).toFixed(2)}
+              ${(totalExpenses / (periodAppointments.length || 1)).toFixed(2)}
             </span>
             <span className="text-[11px] text-surface-500 block mt-1">
-              {periodAppointments.length || state.appointments.length} appointments secured
+              {periodAppointments.length} appointments in period
             </span>
           </div>
           <div className="p-4 rounded-xl bg-surface-50/80 border border-surface-200/70">

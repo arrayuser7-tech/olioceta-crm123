@@ -4,7 +4,16 @@ export type LeadSource = 'meta_ads' | 'google_ads' | 'website' | 'direct_call' |
 export type LeadStatus = 'new' | 'contacted' | 'responded' | 'qualified' | 'unqualified' | 'converted' | 'lost';
 export type LeadTemperature = 'hot' | 'warm' | 'cold';
 export type PipelineStage = 'leads' | 'contacted' | 'responded' | 'follow_up' | 'meeting_booked' | 'deal_won';
-export type TimePeriod = 'current_month' | 'yearly' | 'year_to_date';
+export type TimePeriod =
+  | 'current_month'
+  | 'prior_month'
+  | 'previous_month'
+  | 'last_quarter'
+  | 'last_3_months'
+  | 'last_6_months'
+  | 'year_to_date'
+  | 'yearly'
+  | 'all';
 
 export interface Lead {
   id: string;

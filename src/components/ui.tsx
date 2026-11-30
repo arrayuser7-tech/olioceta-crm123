@@ -1,5 +1,6 @@
-import { useState, useRef, useEffect, type ReactNode } from 'react';
+import { useRef, useEffect, type ReactNode } from 'react';
 import { X } from 'lucide-react';
+import { playSound } from '@/services/audio/AudioManager';
 
 interface ModalProps {
   open: boolean;
@@ -11,6 +12,26 @@ interface ModalProps {
 
 export function Modal({ open, onClose, title, children, size = 'md' }: ModalProps) {
   const overlayRef = useRef<HTMLDivElement>(null);
+  const prevOpenRef = useRef(false);
+  const closeSoundPlayedRef = useRef(false);
+  const unmountCloseTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (unmountCloseTimerRef.current !== null) {
+      window.clearTimeout(unmountCloseTimerRef.current);
+      unmountCloseTimerRef.current = null;
+    }
+
+    if (open && !prevOpenRef.current) {
+      closeSoundPlayedRef.current = false;
+      playSound('interface.modalOpen');
+    } else if (!open && prevOpenRef.current && !closeSoundPlayedRef.current) {
+      closeSoundPlayedRef.current = true;
+      playSound('interface.modalClose');
+    }
+
+    prevOpenRef.current = open;
+  }, [open]);
 
   useEffect(() => {
     if (open) {
@@ -18,8 +39,31 @@ export function Modal({ open, onClose, title, children, size = 'md' }: ModalProp
     } else {
       document.body.style.overflow = '';
     }
-    return () => { document.body.style.overflow = ''; };
+    return () => {
+      document.body.style.overflow = '';
+    };
   }, [open]);
+
+  useEffect(() => {
+    return () => {
+      if (prevOpenRef.current && !closeSoundPlayedRef.current) {
+        unmountCloseTimerRef.current = window.setTimeout(() => {
+          if (!closeSoundPlayedRef.current) {
+            closeSoundPlayedRef.current = true;
+            playSound('interface.modalClose');
+          }
+        }, 35);
+      }
+    };
+  }, []);
+
+  const handleRequestClose = () => {
+    if (!closeSoundPlayedRef.current) {
+      closeSoundPlayedRef.current = true;
+      playSound('interface.modalClose');
+    }
+    onClose();
+  };
 
   if (!open) return null;
 
@@ -34,13 +78,15 @@ export function Modal({ open, onClose, title, children, size = 'md' }: ModalProp
     <div
       ref={overlayRef}
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/30 backdrop-blur-xs animate-in fade-in duration-150"
-      onClick={(e) => { if (e.target === overlayRef.current) onClose(); }}
+      onClick={(e) => {
+        if (e.target === overlayRef.current) handleRequestClose();
+      }}
     >
       <div className={`bg-white rounded-xl shadow-[0_12px_36px_rgba(23,28,25,0.12)] border border-[#E8ECE8] w-full ${sizeClass} max-h-[90vh] flex flex-col`}>
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#EDF0ED]">
           <h3 className="text-base font-semibold text-[#171C19] tracking-tight">{title}</h3>
           <button
-            onClick={onClose}
+            onClick={handleRequestClose}
             className="p-1 rounded-md hover:bg-[#F5F6F4] text-[#737B75] hover:text-[#171C19] transition-colors cursor-pointer"
           >
             <X size={18} />
@@ -187,7 +233,12 @@ export function TabGroup({ tabs, activeTab, onChange }: TabGroupProps) {
       {tabs.map(tab => (
         <button
           key={tab.key}
-          onClick={() => onChange(tab.key)}
+          onClick={() => {
+            if (tab.key !== activeTab) {
+              playSound('interface.tabSelect');
+            }
+            onChange(tab.key);
+          }}
           className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-all duration-150 cursor-pointer ${
             activeTab === tab.key
               ? 'bg-white text-[#171C19] shadow-[0_1px_2px_rgba(23,28,25,0.04)] border border-[#E8ECE8]'

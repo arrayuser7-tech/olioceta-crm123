@@ -31,6 +31,8 @@ import {
   X,
 } from 'lucide-react';
 import type { Appointment, AppointmentStatus, Lead } from '@/types';
+import { playSound } from '@/services/audio/AudioManager';
+import { useReactiveNow, parseLocalDate, filterAppointmentsByPeriod, getDateRange } from '@/utils/dateFilters';
 
 type CalendarViewMode = 'day' | 'week' | 'month' | 'list';
 
@@ -60,8 +62,24 @@ export default function Meetings() {
     }
   }, [statusParam, viewParam]);
 
-  // Selected date anchor
-  const [currentDate, setCurrentDate] = useState<Date>(new Date());
+  const now = useReactiveNow();
+
+  // Selected date anchor (auto-advances when the real calendar month rolls over unless user navigated away)
+  const [currentDate, setCurrentDate] = useState<Date>(() => new Date());
+  const prevMonthRef = React.useRef({ year: now.getFullYear(), month: now.getMonth() });
+
+  useEffect(() => {
+    const prev = prevMonthRef.current;
+    if (now.getFullYear() !== prev.year || now.getMonth() !== prev.month) {
+      setCurrentDate(curr => {
+        if (curr.getFullYear() === prev.year && curr.getMonth() === prev.month) {
+          return new Date(now);
+        }
+        return curr;
+      });
+      prevMonthRef.current = { year: now.getFullYear(), month: now.getMonth() };
+    }
+  }, [now]);
 
   // Modals
   const [selectedApt, setSelectedApt] = useState<Appointment | null>(null);
@@ -129,9 +147,15 @@ export default function Meetings() {
     return `${displayH}:00 ${ampm}`;
   };
 
+  // Period-scoped appointments when navigated with ?period=...
+  const periodScopedAppointments = useMemo(() => {
+    if (!periodParam) return state.appointments;
+    return filterAppointmentsByPeriod(state.appointments, periodParam, now);
+  }, [state.appointments, periodParam, now]);
+
   // ─── Filtered Appointments ───
   const filteredAppointments = useMemo(() => {
-    return state.appointments.filter(apt => {
+    return periodScopedAppointments.filter(apt => {
       // Status filter
       if (activeStatusFilter !== 'all') {
         if (activeStatusFilter === 'upcoming' && apt.status !== 'upcoming') return false;
@@ -152,15 +176,15 @@ export default function Meetings() {
 
       return true;
     });
-  }, [state.appointments, activeStatusFilter, searchQuery]);
+  }, [periodScopedAppointments, activeStatusFilter, searchQuery]);
 
   // Filter tabs count
   const statusTabs = [
-    { key: 'all', label: 'All', count: state.appointments.length },
-    { key: 'upcoming', label: 'Upcoming', count: state.appointments.filter(a => a.status === 'upcoming').length },
-    { key: 'completed', label: 'Completed', count: state.appointments.filter(a => a.status === 'completed').length },
-    { key: 'cancelled', label: 'Cancelled', count: state.appointments.filter(a => a.status === 'cancelled').length },
-    { key: 'no_show', label: 'No-Show', count: state.appointments.filter(a => a.status === 'no_show').length },
+    { key: 'all', label: 'All', count: periodScopedAppointments.length },
+    { key: 'upcoming', label: 'Upcoming', count: periodScopedAppointments.filter(a => a.status === 'upcoming').length },
+    { key: 'completed', label: 'Completed', count: periodScopedAppointments.filter(a => a.status === 'completed').length },
+    { key: 'cancelled', label: 'Cancelled', count: periodScopedAppointments.filter(a => a.status === 'cancelled').length },
+    { key: 'no_show', label: 'No-Show', count: periodScopedAppointments.filter(a => a.status === 'no_show').length },
   ];
 
   // ─── Date Navigations ───
@@ -177,6 +201,7 @@ export default function Meetings() {
     else if (viewMode === 'week') next.setDate(next.getDate() - 7);
     else next.setMonth(next.getMonth() - 1);
     setCurrentDate(next);
+    playSound('appointments.calendarSelect');
   };
 
   const handleNext = () => {
@@ -185,10 +210,12 @@ export default function Meetings() {
     else if (viewMode === 'week') next.setDate(next.getDate() + 7);
     else next.setMonth(next.getMonth() + 1);
     setCurrentDate(next);
+    playSound('appointments.calendarSelect');
   };
 
   const handleToday = () => {
     setCurrentDate(new Date());
+    playSound('appointments.calendarSelect');
   };
 
   // Open modal with prefilled slot
@@ -218,12 +245,12 @@ export default function Meetings() {
         date: d,
         dateStr: formatISODate(d),
         label: d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }),
-        isToday: formatISODate(d) === formatISODate(new Date()),
+        isToday: formatISODate(d) === formatISODate(now),
         isClosed: cfg.closed,
       });
     }
     return days;
-  }, [currentDate, businessHoursConfig]);
+  }, [currentDate, businessHoursConfig, now]);
 
   // ─── Month Days Calculation ───
   const monthDays = useMemo(() => {
@@ -268,6 +295,7 @@ export default function Meetings() {
 
     if (customerMode === 'new') {
       if (!formName.trim() || !formPhone.trim()) {
+        playSound('notifications.actionUnavailable');
         setToastMessage('Customer name and phone number are required.');
         return;
       }
@@ -300,6 +328,7 @@ export default function Meetings() {
       // Existing lead mode
       const existing = state.leads.find(l => l.id === selectedLeadId);
       if (!existing) {
+        playSound('notifications.actionUnavailable');
         setToastMessage('Please select an existing lead or choose "Create New Customer".');
         return;
       }
@@ -324,6 +353,7 @@ export default function Meetings() {
     };
 
     dispatch({ type: 'ADD_APPOINTMENT', appointment: createdApt });
+    playSound('appointments.booked');
     setIsCreateOpen(false);
     setToastMessage(`Appointment booked for ${customerName}. Lead moved to Meeting Booked.`);
 
@@ -345,8 +375,16 @@ export default function Meetings() {
     setSelectedApt(updated);
 
     if (newStatus === 'completed') {
+      playSound('appointments.completed');
       setToastMessage(`Completed! Associated deal ready for decision in Deals.`);
+    } else if (newStatus === 'cancelled') {
+      playSound('appointments.cancelled');
+      setToastMessage(`Appointment marked as ${newStatus}.`);
+    } else if (newStatus === 'no_show') {
+      playSound('notifications.warning');
+      setToastMessage(`Appointment marked as ${newStatus}.`);
     } else {
+      playSound('appointments.rescheduled');
       setToastMessage(`Appointment marked as ${newStatus}.`);
     }
   };
@@ -366,6 +404,7 @@ export default function Meetings() {
 
     dispatch({ type: 'UPDATE_APPOINTMENT', appointment: updated });
     setSelectedApt(updated);
+    playSound('appointments.rescheduled');
     setIsRescheduleOpen(false);
     setToastMessage(`Rescheduled appointment for ${updated.customerName}.`);
   };
@@ -391,7 +430,10 @@ export default function Meetings() {
           {/* View Mode Selector */}
           <div className="flex items-center bg-white p-1 rounded-xl border border-[#E8ECE8] shadow-xs text-xs font-medium">
             <button
-              onClick={() => setViewMode('day')}
+              onClick={() => {
+                if (viewMode !== 'day') playSound('appointments.calendarSelect');
+                setViewMode('day');
+              }}
               className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
                 viewMode === 'day' ? 'bg-[#EAF5EF] text-[#075C46] font-semibold' : 'text-[#737B75] hover:text-[#171C19]'
               }`}
@@ -399,7 +441,10 @@ export default function Meetings() {
               Daily
             </button>
             <button
-              onClick={() => setViewMode('week')}
+              onClick={() => {
+                if (viewMode !== 'week') playSound('appointments.calendarSelect');
+                setViewMode('week');
+              }}
               className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
                 viewMode === 'week' ? 'bg-[#EAF5EF] text-[#075C46] font-semibold' : 'text-[#737B75] hover:text-[#171C19]'
               }`}
@@ -407,7 +452,10 @@ export default function Meetings() {
               Weekly
             </button>
             <button
-              onClick={() => setViewMode('month')}
+              onClick={() => {
+                if (viewMode !== 'month') playSound('appointments.calendarSelect');
+                setViewMode('month');
+              }}
               className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
                 viewMode === 'month' ? 'bg-[#EAF5EF] text-[#075C46] font-semibold' : 'text-[#737B75] hover:text-[#171C19]'
               }`}
@@ -415,7 +463,10 @@ export default function Meetings() {
               Monthly
             </button>
             <button
-              onClick={() => setViewMode('list')}
+              onClick={() => {
+                if (viewMode !== 'list') playSound('appointments.calendarSelect');
+                setViewMode('list');
+              }}
               className={`px-2.5 py-1.5 rounded-lg transition-all cursor-pointer ${
                 viewMode === 'list' ? 'bg-[#EAF5EF] text-[#075C46] font-semibold' : 'text-[#737B75] hover:text-[#171C19]'
               }`}
@@ -443,7 +494,7 @@ export default function Meetings() {
             <span>
               Applied Dashboard Filter:{' '}
               <strong>{statusParam ? `${statusParam.toUpperCase()} Appointments` : 'Filtered Appointments'}</strong>
-              {periodParam ? ` • Reporting Period: ${periodParam.replace(/_/g, ' ')}` : ''}
+              {periodParam ? ` • Reporting Period: ${getDateRange(periodParam, now).label}` : ''}
             </span>
           </div>
           <button
@@ -626,6 +677,7 @@ export default function Meetings() {
                 <div
                   key={day.dateStr}
                   onClick={() => {
+                    playSound('appointments.calendarSelect');
                     setCurrentDate(day.date);
                     setViewMode('day');
                   }}
@@ -728,7 +780,7 @@ export default function Meetings() {
                 return <div key={idx} className="min-h-[105px] bg-[#F5F6F4]/40" />;
               }
 
-              const isToday = item.dateStr === formatISODate(new Date());
+              const isToday = item.dateStr === formatISODate(now);
               const dayAppointments = filteredAppointments.filter(a => a.date === item.dateStr);
 
               return (
@@ -742,7 +794,7 @@ export default function Meetings() {
                       <span
                         onClick={e => {
                           e.stopPropagation();
-                          setCurrentDate(new Date(item.dateStr!));
+                          setCurrentDate(parseLocalDate(item.dateStr!) || new Date(item.dateStr!));
                           setViewMode('day');
                         }}
                         className={`text-xs font-mono font-semibold px-1.5 py-0.5 rounded cursor-pointer hover:bg-[#EAF5EF] ${
@@ -900,7 +952,10 @@ export default function Meetings() {
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
-                onClick={() => setCustomerMode('existing')}
+                onClick={() => {
+                  if (customerMode !== 'existing') playSound('interface.tabSelect');
+                  setCustomerMode('existing');
+                }}
                 className={`py-2 px-3 rounded-lg text-xs font-medium border text-center transition-all cursor-pointer ${
                   customerMode === 'existing'
                     ? 'bg-white border-[#087F5B] text-[#075C46] font-semibold shadow-xs'
@@ -911,7 +966,10 @@ export default function Meetings() {
               </button>
               <button
                 type="button"
-                onClick={() => setCustomerMode('new')}
+                onClick={() => {
+                  if (customerMode !== 'new') playSound('interface.tabSelect');
+                  setCustomerMode('new');
+                }}
                 className={`py-2 px-3 rounded-lg text-xs font-medium border text-center transition-all cursor-pointer ${
                   customerMode === 'new'
                     ? 'bg-white border-[#087F5B] text-[#075C46] font-semibold shadow-xs'

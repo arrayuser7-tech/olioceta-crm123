@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState } from 'react';
 
 interface BusinessLogoProps {
   logoUrl?: string | null;
@@ -33,18 +33,11 @@ export default function BusinessLogo({
   className = '',
   imageClassName = '',
 }: BusinessLogoProps) {
-  const [imageError, setImageError] = useState(false);
-  const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
-
-  // Reset error state when logoUrl changes
-  useEffect(() => {
-    setImageError(false);
-    setLoadedUrl(logoUrl || null);
-  }, [logoUrl]);
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
 
   const config = SIZE_CONFIGS[size] || SIZE_CONFIGS.md;
   const initials = getBusinessInitials(businessName);
-  const hasValidLogo = Boolean(loadedUrl && !imageError);
+  const hasValidLogo = Boolean(logoUrl && failedUrl !== logoUrl);
 
   if (hasValidLogo) {
     return (
@@ -52,10 +45,10 @@ export default function BusinessLogo({
         className={`flex items-center justify-center flex-shrink-0 bg-white border border-[#E8ECE8] shadow-xs overflow-hidden p-1 ${config.box} ${className}`}
       >
         <img
-          src={loadedUrl!}
+          src={logoUrl!}
           alt={businessName}
           className={`w-full h-full object-contain ${imageClassName}`}
-          onError={() => setImageError(true)}
+          onError={() => setFailedUrl(logoUrl || null)}
         />
       </div>
     );
