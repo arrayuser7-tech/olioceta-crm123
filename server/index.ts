@@ -2,6 +2,7 @@ import express from 'express';
 import cors from 'cors';
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import { config } from './config';
 import authRoutes from './routes/auth.routes';
 import apiKeysRoutes from './routes/apiKeys.routes';
@@ -56,7 +57,8 @@ app.use('/api', (_req, res) => {
 });
 
 async function startServer() {
-  const distPath = path.join(import.meta.dirname, '../dist');
+  const currentDir = path.dirname(fileURLToPath(import.meta.url));
+  const distPath = path.join(currentDir, '../dist');
   const hasDist = fs.existsSync(path.join(distPath, 'index.html'));
 
   if (config.nodeEnv !== 'production' || !hasDist) {
@@ -68,8 +70,10 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+    // Express v5-compatible SPA history fallback (avoids path-to-regexp '*' PathError)
+    app.use((req, res, next) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+      return res.sendFile(path.join(distPath, 'index.html'));
     });
   }
 
