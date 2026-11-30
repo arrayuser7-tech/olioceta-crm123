@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import { config } from './config';
 import {
+  DEFAULT_BUSINESS_LOGO_URL,
   normalizeCostCategory,
   type Lead, type Appointment, type Deal, type Call, type Conversation, type Message,
   type Campaign, type Automation, type CostEntry, type BusinessSettings, type ActivityEvent,
@@ -76,6 +77,7 @@ if (hasSupabase) {
 const localStore = {
   settings: {
     businessName: 'Olioceta CRM',
+    logoUrl: DEFAULT_BUSINESS_LOGO_URL,
     industry: '',
     phone: '',
     address: '',
@@ -166,7 +168,10 @@ export const db = {
       if (!error && data) {
         return {
           businessName: data.business_name,
-          logoUrl: data.logo_url || undefined,
+          logoUrl:
+            data.logo_url === null || data.logo_url === undefined
+              ? DEFAULT_BUSINESS_LOGO_URL
+              : data.logo_url,
           industry: data.industry,
           phone: data.phone,
           address: data.address,
@@ -188,7 +193,7 @@ export const db = {
     if (supabase) {
       const updateData: Record<string, any> = { updated_at: new Date().toISOString() };
       if (patch.businessName !== undefined) updateData.business_name = patch.businessName;
-      if (patch.logoUrl !== undefined) updateData.logo_url = patch.logoUrl || null;
+      if (patch.logoUrl !== undefined) updateData.logo_url = patch.logoUrl ?? '';
       if (patch.industry !== undefined) updateData.industry = patch.industry;
       if (patch.phone !== undefined) updateData.phone = patch.phone;
       if (patch.address !== undefined) updateData.address = patch.address;

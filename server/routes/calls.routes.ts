@@ -218,6 +218,35 @@ router.post('/calls/ingest', requireAnyAuth(['calls:ingest']), async (req, res) 
     });
   }
 
+  const rawRecordingUrl = body.recordingUrl ?? body.recording_url ?? body.audioUrl ?? body.audio_url;
+  let validatedRecordingUrl: string | undefined = undefined;
+  if (rawRecordingUrl !== undefined && rawRecordingUrl !== null && rawRecordingUrl !== '') {
+    if (typeof rawRecordingUrl !== 'string') {
+      return res.status(400).json({
+        error: 'Validation Error',
+        message: 'recordingUrl (or audioUrl) must be a valid http:// or https:// URL string.',
+      });
+    }
+    const trimmedUrl = rawRecordingUrl.trim();
+    if (trimmedUrl) {
+      try {
+        const parsed = new URL(trimmedUrl);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          return res.status(400).json({
+            error: 'Validation Error',
+            message: 'recordingUrl (or audioUrl) must use http:// or https://.',
+          });
+        }
+        validatedRecordingUrl = parsed.toString();
+      } catch {
+        return res.status(400).json({
+          error: 'Validation Error',
+          message: 'recordingUrl (or audioUrl) must be a valid http:// or https:// URL.',
+        });
+      }
+    }
+  }
+
   const customerName = (typeof body.customerName === 'string' && body.customerName.trim())
     ? body.customerName.trim()
     : (typeof body.name === 'string' && body.name.trim() ? body.name.trim() : 'Caller');
@@ -349,7 +378,7 @@ router.post('/calls/ingest', requireAnyAuth(['calls:ingest']), async (req, res) 
       questionsAndObjections: Array.isArray(body.questionsAndObjections) ? body.questionsAndObjections : [],
       nextAction: body.nextAction || '',
       linkedAppointmentId,
-      recordingUrl: body.recordingUrl || undefined,
+      recordingUrl: validatedRecordingUrl,
     };
 
     const savedCall = await db.insertCall(callRecord);

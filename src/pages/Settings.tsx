@@ -1875,11 +1875,13 @@ export default function Settings() {
             <div className="bg-[#1e1e2e] text-[#cdd6f4] p-4 rounded-xl text-xs font-mono overflow-x-auto space-y-2">
               {selectedCheatSheet === 'vapi' && (
                 <>
-                  <div className="text-emerald-400 font-bold"># Ingest Call Transcript & Objections from Vapi / Telnyx Voice Agent</div>
+                  <div className="text-emerald-400 font-bold"># Ingest Call Audio, Transcript & Objections from Vapi / Telnyx Voice Agent</div>
                   <div>POST /api/calls/ingest</div>
                   <div className="text-surface-400">Headers: X-API-Key: oli_live_vapi_agent_...</div>
+                  <div className="text-surface-400"># Optional audio field: "recordingUrl" (also accepts "audioUrl" or "recording_url", http/https)</div>
                   <div className="text-surface-300">
 {`{
+  "callId": "vapi-call-98765",
   "customerName": "Robert Vance",
   "phoneNumber": "+15552349988",
   "direction": "inbound",
@@ -1887,6 +1889,7 @@ export default function Settings() {
   "duration": 142,
   "cost": 0.08,
   "outcome": "answered",
+  "recordingUrl": "https://storage.vapi.ai/recordings/call-98765.wav",
   "transcript": "Caller inquired about dental implant consultation fees...",
   "customerIntent": "Inquiry regarding implant cost",
   "questionsAndObjections": ["Is sedation available?", "Insurance coverage?"],

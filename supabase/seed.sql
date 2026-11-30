@@ -9,7 +9,7 @@ INSERT INTO business_settings (
 ) VALUES (
   'default',
   'Sunshine Dental Care',
-  NULL,
+  'https://i.postimg.cc/nhpV9fjg/oliocet-logo-removebg-preview.png',
   'Dental Care',
   '+1 (555) 234-5678',
   '1240 Oak Avenue, Suite 200, Austin, TX 78701',
@@ -22,6 +22,7 @@ INSERT INTO business_settings (
   '{"newLeads":true,"appointments":true,"deals":true,"failedAutomations":true,"dailySummary":true}'::jsonb
 ) ON CONFLICT (id) DO UPDATE SET
   business_name = EXCLUDED.business_name,
+  logo_url = COALESCE(business_settings.logo_url, EXCLUDED.logo_url),
   business_hours = EXCLUDED.business_hours,
   notifications = EXCLUDED.notifications;
 

@@ -274,6 +274,9 @@ export interface CostEntry {
   completionTokens?: number;
 }
 
+export const DEFAULT_BUSINESS_LOGO_URL =
+  'https://i.postimg.cc/nhpV9fjg/oliocet-logo-removebg-preview.png';
+
 export interface BusinessBranding {
   businessName: string;
   logoUrl?: string;

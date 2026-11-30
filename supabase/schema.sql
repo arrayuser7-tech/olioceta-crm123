@@ -10,7 +10,7 @@ CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 CREATE TABLE IF NOT EXISTS business_settings (
   id TEXT PRIMARY KEY DEFAULT 'default',
   business_name TEXT NOT NULL DEFAULT 'Sunshine Dental Care',
-  logo_url TEXT,
+  logo_url TEXT DEFAULT 'https://i.postimg.cc/nhpV9fjg/oliocet-logo-removebg-preview.png',
   industry TEXT DEFAULT 'Dental Care',
   phone TEXT DEFAULT '+1 (555) 234-5678',
   address TEXT DEFAULT '1240 Oak Avenue, Suite 200, Austin, TX 78701',

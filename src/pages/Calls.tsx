@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useCRM } from '@/context/CRMContext';
 import {
   StatusBadge,
@@ -23,6 +23,8 @@ import {
   CheckCircle2,
   TrendingUp,
   Volume2,
+  ExternalLink,
+  Loader2,
 } from 'lucide-react';
 import type { Call, CallOutcome } from '@/types';
 import { playSound } from '@/services/audio/AudioManager';
@@ -35,6 +37,29 @@ function formatDuration(seconds: number): string {
   return `${mins}m ${secs.toString().padStart(2, '0')}s`;
 }
 
+function formatPlaybackTime(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
+  const total = Math.floor(seconds);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
+
+function getSafeAudioUrl(url?: string): string | null {
+  if (!url || typeof url !== 'string') return null;
+  const trimmed = url.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export default function Calls() {
   const { state, dispatch } = useCRM();
 
@@ -43,7 +68,65 @@ export default function Calls() {
   const [outcomeFilter, setOutcomeFilter] = useState<string>('all');
   const [selectedCall, setSelectedCall] = useState<Call | null>(null);
   const [isPlayingRecording, setIsPlayingRecording] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [audioDuration, setAudioDuration] = useState(0);
+  const [audioLoading, setAudioLoading] = useState(false);
+  const [audioError, setAudioError] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  const safeRecordingUrl = useMemo(
+    () => getSafeAudioUrl(selectedCall?.recordingUrl),
+    [selectedCall?.recordingUrl]
+  );
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (audio) {
+      audio.pause();
+      audio.currentTime = 0;
+    }
+    setIsPlayingRecording(false);
+    setCurrentTime(0);
+    setAudioDuration(0);
+    setAudioLoading(false);
+    setAudioError(null);
+  }, [selectedCall?.id]);
+
+  const handleTogglePlayback = async () => {
+    const audio = audioRef.current;
+    if (!audio || !safeRecordingUrl) return;
+
+    if (isPlayingRecording) {
+      audio.pause();
+      setIsPlayingRecording(false);
+      return;
+    }
+
+    setAudioError(null);
+    setAudioLoading(true);
+    try {
+      await audio.play();
+      setIsPlayingRecording(true);
+    } catch (err) {
+      setIsPlayingRecording(false);
+      setAudioError(
+        err instanceof Error && err.message
+          ? `Could not play recording (${err.message}). Try opening the audio link directly.`
+          : 'Could not load or play this audio recording.'
+      );
+    } finally {
+      setAudioLoading(false);
+    }
+  };
+
+  const handleSeekAudio = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const nextTime = Number(e.target.value);
+    setCurrentTime(nextTime);
+    if (audioRef.current && Number.isFinite(nextTime)) {
+      audioRef.current.currentTime = nextTime;
+    }
+  };
 
   // Telephony KPI metrics calculations
   const stats = useMemo(() => {
@@ -418,42 +501,117 @@ export default function Calls() {
               </div>
             </div>
 
-            {/* Audio Recording Player Simulation */}
-            {selectedCall.recordingUrl && (
-              <div className="p-4 rounded-xl bg-surface-900 text-white flex items-center justify-between gap-4">
-                <div className="flex items-center gap-3">
-                  <button
-                    onClick={() => {
-                      const nextPlaying = !isPlayingRecording;
-                      setIsPlayingRecording(nextPlaying);
-                      playSound(nextPlaying ? 'calls.play' : 'calls.ended');
-                    }}
-                    className="w-10 h-10 rounded-full bg-[#087F5B] hover:bg-[#099268] flex items-center justify-center transition-transform active:scale-95 cursor-pointer text-white"
-                  >
-                    {isPlayingRecording ? <Pause size={18} /> : <Play size={18} className="ml-0.5" />}
-                  </button>
-                  <div>
-                    <span className="text-xs font-medium block">
-                      {isPlayingRecording ? 'Playing Call Audio...' : 'Listen to Call Recording'}
+            {/* Call Audio Recording Player */}
+            {safeRecordingUrl ? (
+              <div className="p-4 rounded-xl bg-surface-900 text-white space-y-3">
+                <audio
+                  ref={audioRef}
+                  src={safeRecordingUrl}
+                  preload="metadata"
+                  onLoadedMetadata={e => {
+                    const dur = e.currentTarget.duration;
+                    if (Number.isFinite(dur) && dur > 0) {
+                      setAudioDuration(dur);
+                    }
+                  }}
+                  onTimeUpdate={e => {
+                    setCurrentTime(e.currentTarget.currentTime);
+                  }}
+                  onWaiting={() => setAudioLoading(true)}
+                  onCanPlay={() => setAudioLoading(false)}
+                  onPlay={() => {
+                    setIsPlayingRecording(true);
+                    setAudioLoading(false);
+                  }}
+                  onPause={() => setIsPlayingRecording(false)}
+                  onEnded={() => {
+                    setIsPlayingRecording(false);
+                    setCurrentTime(0);
+                  }}
+                  onError={() => {
+                    setIsPlayingRecording(false);
+                    setAudioLoading(false);
+                    setAudioError('Failed to load audio stream (unsupported format, expired link, or CORS blocked).');
+                  }}
+                  className="hidden"
+                />
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <button
+                      type="button"
+                      onClick={handleTogglePlayback}
+                      className="w-10 h-10 shrink-0 rounded-full bg-[#087F5B] hover:bg-[#099268] flex items-center justify-center transition-transform active:scale-95 cursor-pointer text-white"
+                      aria-label={isPlayingRecording ? 'Pause recording' : 'Play recording'}
+                    >
+                      {audioLoading ? (
+                        <Loader2 size={18} className="animate-spin" />
+                      ) : isPlayingRecording ? (
+                        <Pause size={18} />
+                      ) : (
+                        <Play size={18} className="ml-0.5" />
+                      )}
+                    </button>
+                    <div className="min-w-0">
+                      <span className="text-xs font-medium block">
+                        {audioLoading
+                          ? 'Loading Audio...'
+                          : isPlayingRecording
+                            ? 'Playing Call Audio...'
+                            : 'Listen to Call Recording'}
+                      </span>
+                      <span className="text-[10px] text-surface-400 block truncate">
+                        {safeRecordingUrl}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Seek Slider & Time */}
+                  <div className="flex-1 flex items-center gap-2.5 sm:max-w-sm">
+                    <Volume2 size={14} className="text-surface-400 shrink-0" />
+                    <span className="text-[11px] font-mono text-surface-300 w-10 text-right shrink-0">
+                      {formatPlaybackTime(currentTime)}
                     </span>
-                    <span className="text-[10px] text-surface-400">
-                      Vapi / Telnyx Telephony Audio Stream (16-bit PCM)
+                    <input
+                      type="range"
+                      min={0}
+                      max={Math.max(audioDuration || selectedCall.duration || 1, 1)}
+                      step={0.1}
+                      value={Math.min(currentTime, Math.max(audioDuration || selectedCall.duration || 1, 1))}
+                      onChange={handleSeekAudio}
+                      className="w-full accent-[#12B886] cursor-pointer h-1.5 bg-surface-700 rounded-lg"
+                      aria-label="Seek call audio"
+                    />
+                    <span className="text-[11px] font-mono text-surface-400 w-10 shrink-0">
+                      {formatPlaybackTime(audioDuration || selectedCall.duration)}
                     </span>
+                    <a
+                      href={safeRecordingUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="p-1.5 rounded-lg bg-surface-800 hover:bg-surface-700 text-surface-300 hover:text-white transition-colors shrink-0"
+                      title="Open recording in new tab"
+                    >
+                      <ExternalLink size={13} />
+                    </a>
                   </div>
                 </div>
 
-                {/* Progress bar wave simulation */}
-                <div className="flex-1 max-w-xs flex items-center gap-1">
-                  {[40, 70, 30, 85, 95, 60, 45, 80, 50, 75, 90, 65, 40, 60, 85].map((h, i) => (
-                    <div
-                      key={i}
-                      style={{ height: `${h}%` }}
-                      className={`w-1 rounded-full transition-all ${
-                        isPlayingRecording ? 'bg-[#12B886] animate-pulse' : 'bg-surface-700'
-                      }`}
-                    />
-                  ))}
-                </div>
+                {audioError && (
+                  <div className="flex items-center gap-2 text-[11px] text-amber-300 bg-amber-950/50 border border-amber-700/40 rounded-lg px-3 py-2">
+                    <AlertCircle size={13} className="shrink-0" />
+                    <span>{audioError}</span>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="p-3.5 rounded-xl bg-surface-50 border border-surface-200 text-xs text-surface-500 flex items-center gap-2.5">
+                <Volume2 size={15} className="text-surface-400 shrink-0" />
+                <span>
+                  {selectedCall.recordingUrl === '#demo-recording'
+                    ? 'Sample demo call record — no live audio URL attached. Send a valid recordingUrl (http/https) in POST /api/calls/ingest to play audio here.'
+                    : 'No audio recording URL attached to this call. Include recordingUrl (or audioUrl) when calling POST /api/calls/ingest.'}
+                </span>
               </div>
             )}
 

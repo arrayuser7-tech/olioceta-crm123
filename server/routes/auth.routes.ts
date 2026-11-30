@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { db } from '../db';
 import { config } from '../config';
+import { DEFAULT_BUSINESS_LOGO_URL } from '../../src/types';
 import {
   checkPinLockout,
   recordFailedPinAttempt,
@@ -20,7 +21,7 @@ router.get('/branding', async (_req, res) => {
     const settings = await db.getSettings();
     return res.json({
       businessName: settings.businessName || 'Sunshine Dental Care',
-      logoUrl: settings.logoUrl || null,
+      logoUrl: settings.logoUrl ?? DEFAULT_BUSINESS_LOGO_URL,
     });
   } catch (err: any) {
     return res.status(500).json({ error: 'Failed to fetch branding', message: err.message });
@@ -113,7 +114,7 @@ router.post('/auth/login', async (req, res) => {
       success: true,
       token,
       businessName: settings.businessName,
-      logoUrl: settings.logoUrl,
+      logoUrl: settings.logoUrl ?? DEFAULT_BUSINESS_LOGO_URL,
     });
   } catch (err: any) {
     return res.status(500).json({ error: 'Login error', message: err.message });

@@ -5,18 +5,19 @@ import React, {
   useEffect,
   type ReactNode,
 } from 'react';
-import type {
-  Lead,
-  Appointment,
-  Deal,
-  Call,
-  Conversation,
-  Campaign,
-  Automation,
-  CostEntry,
-  BusinessSettings,
-  ActivityEvent,
-  PipelineStage,
+import {
+  DEFAULT_BUSINESS_LOGO_URL,
+  type Lead,
+  type Appointment,
+  type Deal,
+  type Call,
+  type Conversation,
+  type Campaign,
+  type Automation,
+  type CostEntry,
+  type BusinessSettings,
+  type ActivityEvent,
+  type PipelineStage,
 } from '../types';
 
 import { api, ApiError, getAuthToken, removeAuthToken } from '../api/client';
@@ -66,6 +67,7 @@ export type CRMAction =
 
 const defaultSettings: BusinessSettings = {
   businessName: 'Olioceta CRM',
+  logoUrl: DEFAULT_BUSINESS_LOGO_URL,
   industry: '',
   phone: '',
   address: '',
@@ -125,7 +127,10 @@ function crmReducer(state: CRMState, action: CRMAction): CRMState {
         settings: {
           ...state.settings,
           businessName: action.businessName,
-          logoUrl: action.logoUrl || undefined,
+          logoUrl:
+            action.logoUrl === undefined || action.logoUrl === null
+              ? DEFAULT_BUSINESS_LOGO_URL
+              : action.logoUrl || undefined,
         },
       };
 

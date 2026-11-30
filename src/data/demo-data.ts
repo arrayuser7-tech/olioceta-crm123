@@ -1,10 +1,12 @@
-import type {
-  Lead, Appointment, Deal, Call, Conversation, Campaign,
-  Automation, CostEntry, BusinessSettings, ActivityEvent,
+import {
+  DEFAULT_BUSINESS_LOGO_URL,
+  type Lead, type Appointment, type Deal, type Call, type Conversation, type Campaign,
+  type Automation, type CostEntry, type BusinessSettings, type ActivityEvent,
 } from '../types';
 
 export const settings: BusinessSettings = {
   businessName: 'Olioceta CRM',
+  logoUrl: DEFAULT_BUSINESS_LOGO_URL,
   industry: '',
   phone: '',
   address: '',
