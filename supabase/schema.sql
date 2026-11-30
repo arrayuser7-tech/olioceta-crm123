@@ -220,6 +220,7 @@ CREATE TABLE IF NOT EXISTS calls (
 
 CREATE INDEX IF NOT EXISTS idx_calls_lead ON calls(lead_id);
 CREATE INDEX IF NOT EXISTS idx_calls_date ON calls(date DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_calls_external_call_id ON calls(external_call_id) WHERE external_call_id IS NOT NULL;
 
 -- 7. Conversations & Messages Table
 CREATE TABLE IF NOT EXISTS conversations (
@@ -317,10 +318,18 @@ CREATE TABLE IF NOT EXISTS cost_entries (
   usage_unit TEXT,
   model_name TEXT,
   record_type TEXT DEFAULT 'actual',
+  call_id TEXT REFERENCES calls(id) ON DELETE SET NULL,
+  external_call_id TEXT,
+  needs_review BOOLEAN DEFAULT FALSE,
+  review_reason TEXT,
+  duration_seconds INTEGER,
+  prompt_tokens INTEGER,
+  completion_tokens INTEGER,
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
 CREATE INDEX IF NOT EXISTS idx_costs_date ON cost_entries(date DESC);
+CREATE INDEX IF NOT EXISTS idx_costs_external_call ON cost_entries(external_call_id) WHERE external_call_id IS NOT NULL;
 
 -- 11. Activity Events Table
 CREATE TABLE IF NOT EXISTS activity_events (

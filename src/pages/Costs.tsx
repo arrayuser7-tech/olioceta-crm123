@@ -25,9 +25,11 @@ import {
   Info,
   Filter,
   X,
+  AlertTriangle,
 } from 'lucide-react';
 import { playSound } from '@/services/audio/AudioManager';
-import { useReactiveNow } from '@/utils/dateFilters';
+import { parseLocalDate, useReactiveNow } from '@/utils/dateFilters';
+import { COST_CATEGORIES, normalizeCostCategory } from '@/types';
 
 // Palette matching global design system
 const CATEGORY_COLORS: Record<string, string> = {
@@ -82,7 +84,9 @@ export default function Costs() {
   // Table filters & search
   const [searchQuery, setSearchQuery] = useState('');
   const [providerFilter, setProviderFilter] = useState('all');
-  const [categoryFilter, setCategoryFilter] = useState<string>(() => categoryParam || 'all');
+  const [categoryFilter, setCategoryFilter] = useState<string>(() =>
+    categoryParam && categoryParam !== 'all' ? normalizeCostCategory(categoryParam) : 'all'
+  );
   const [sortBy, setSortBy] = useState<'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc'>('date_desc');
 
   const now = useReactiveNow();
@@ -126,7 +130,7 @@ export default function Costs() {
 
   useEffect(() => {
     if (categoryParam) {
-      setCategoryFilter(categoryParam);
+      setCategoryFilter(categoryParam === 'all' ? 'all' : normalizeCostCategory(categoryParam));
     }
     if (periodParam) {
       let mapped: DateFilterKey = 'current_month';
@@ -160,53 +164,113 @@ export default function Costs() {
     return `${curr.symbol}${converted.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   }, [curr.rate, curr.symbol]);
 
-  // Strictly operational costs — excludes any legacy advertising records
+  const getMonthKeyFromDate = useCallback((dateStr?: string): string | null => {
+    if (!dateStr) return null;
+    const parsed = parseLocalDate(dateStr);
+    if (parsed) {
+      return `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, '0')}`;
+    }
+    return dateStr.length >= 7 ? dateStr.slice(0, 7) : null;
+  }, []);
+
+  // Strictly operational costs — excludes any legacy advertising records and normalizes categories
   const operationalCosts = useMemo(() => {
-    return state.costs.filter(c => c.category !== 'Advertising');
+    return state.costs
+      .map(c => ({
+        ...c,
+        category: normalizeCostCategory(c.category),
+      }))
+      .filter(c => c.category !== 'Advertising');
   }, [state.costs]);
 
   // Filter costs by selected date range
   const periodCosts = useMemo(() => {
     return operationalCosts.filter(c => {
-      if (!c.date) return false;
+      const entryMonth = getMonthKeyFromDate(c.date);
+      if (!entryMonth) return false;
       if (dateFilter === 'current_month') {
-        return c.date.startsWith(monthHelper.currentMonthKey);
+        return entryMonth === monthHelper.currentMonthKey;
       }
       if (dateFilter === 'previous_month') {
-        return c.date.startsWith(monthHelper.prevMonthKey);
+        return entryMonth === monthHelper.prevMonthKey;
       }
       if (dateFilter === 'last_3_months') {
-        return monthHelper.last3Keys.some(m => c.date.startsWith(m));
+        return monthHelper.last3Keys.includes(entryMonth);
       }
       if (dateFilter === 'last_6_months') {
-        return monthHelper.last6Keys.some(m => c.date.startsWith(m));
+        return monthHelper.last6Keys.includes(entryMonth);
       }
       if (dateFilter === 'year_to_date') {
-        return c.date.startsWith(monthHelper.currentYear);
+        return entryMonth.startsWith(`${monthHelper.currentYear}-`);
       }
       return true; // 'all'
     });
-  }, [operationalCosts, dateFilter, monthHelper]);
+  }, [operationalCosts, dateFilter, monthHelper, getMonthKeyFromDate]);
 
   // ─── Key Metrics Calculations ───
   const totalOperationalCostUSD = useMemo(() => {
     return periodCosts.reduce((sum, c) => sum + c.amount, 0);
   }, [periodCosts]);
 
-  // Voice metrics
+  // Voice metrics (derived strictly from periodCosts, seconds converted to minutes only on display)
   const voiceUsageData = useMemo(() => {
     const telephonyRecords = periodCosts.filter(c => c.category === 'Voice & Telephony');
     const aiVoiceRecords = periodCosts.filter(c => c.category === 'AI Voice Agent');
+    const allVoiceRecords = [...telephonyRecords, ...aiVoiceRecords];
 
-    const totalMinutes = telephonyRecords.reduce((sum, c) => sum + (c.usageQuantity || 0), 0);
+    const getEntrySeconds = (entry: (typeof allVoiceRecords)[number]): number => {
+      if (typeof entry.durationSeconds === 'number' && Number.isFinite(entry.durationSeconds)) {
+        return Math.max(0, entry.durationSeconds);
+      }
+      const unit = (entry.usageUnit || '').trim().toLowerCase();
+      const qty = typeof entry.usageQuantity === 'number' && Number.isFinite(entry.usageQuantity) ? entry.usageQuantity : 0;
+      if (qty <= 0) return 0;
+      if (unit === 'seconds' || unit === 'sec' || unit === 's') return qty;
+      if (unit === 'minutes' || unit === 'min' || unit === 'mins') return qty * 60;
+      return 0;
+    };
+
+    // Deduplicate minutes & call counts when a single call produces both Telephony & AI Voice line items
+    const callMap = new Map<string, { seconds: number; calls: number; direction: 'inbound' | 'outbound' }>();
+    for (const entry of allVoiceRecords) {
+      const dedupeKey = entry.callId || entry.externalCallId || entry.id;
+      const entrySec = getEntrySeconds(entry);
+      const unit = (entry.usageUnit || '').trim().toLowerCase();
+      const entryCalls = unit === 'calls' || unit === 'call' ? Math.max(1, Math.round(entry.usageQuantity || 1)) : 1;
+      const isOutbound = entry.description.toLowerCase().includes('outbound');
+      const existing = callMap.get(dedupeKey);
+      if (!existing) {
+        callMap.set(dedupeKey, {
+          seconds: entrySec,
+          calls: entryCalls,
+          direction: isOutbound ? 'outbound' : 'inbound',
+        });
+      } else {
+        existing.seconds = Math.max(existing.seconds, entrySec);
+        existing.calls = Math.max(existing.calls, entryCalls);
+      }
+    }
+
+    let totalSeconds = 0;
+    let inboundSeconds = 0;
+    let outboundSeconds = 0;
+    let totalCalls = 0;
+
+    for (const item of callMap.values()) {
+      totalSeconds += item.seconds;
+      totalCalls += item.calls;
+      if (item.direction === 'outbound') outboundSeconds += item.seconds;
+      else inboundSeconds += item.seconds;
+    }
+
+    const totalMinutes = Number((totalSeconds / 60).toFixed(1));
+    const inboundMinutes = Number((inboundSeconds / 60).toFixed(1));
+    const outboundMinutes = Number((outboundSeconds / 60).toFixed(1));
     const telephonyCost = telephonyRecords.reduce((sum, c) => sum + c.amount, 0);
     const aiVoiceCost = aiVoiceRecords.reduce((sum, c) => sum + c.amount, 0);
-    const totalCalls = aiVoiceRecords.reduce((sum, c) => sum + (c.usageQuantity || 0), 0) || Math.round(totalMinutes * 0.72);
-
-    const inboundMinutes = Math.round(totalMinutes * 0.62);
-    const outboundMinutes = totalMinutes - inboundMinutes;
 
     return {
+      totalSeconds,
       totalMinutes,
       inboundMinutes,
       outboundMinutes,
@@ -214,46 +278,39 @@ export default function Costs() {
       telephonyCost,
       aiVoiceCost,
       totalVoiceCost: telephonyCost + aiVoiceCost,
-      avgCallDurationSec: totalCalls > 0 ? Math.round((totalMinutes * 60) / totalCalls) : 83,
+      avgCallDurationSec: totalCalls > 0 ? Math.round(totalSeconds / totalCalls) : 0,
     };
   }, [periodCosts]);
 
-  // LLM metrics
+  // LLM metrics (strictly from periodCosts)
   const llmUsageData = useMemo(() => {
     const llmRecords = periodCosts.filter(c => c.category === 'LLM APIs');
     const totalCost = llmRecords.reduce((sum, c) => sum + c.amount, 0);
     const totalTokens = llmRecords.reduce((sum, c) => sum + (c.usageQuantity || 0), 0);
 
-    const models: ModelUsageRow[] = [
-      {
-        provider: 'OpenAI',
-        model: 'GPT-4o',
-        requests: Math.round(totalTokens * 0.00078) || 840,
-        inputTokens: Math.round(totalTokens * 0.68) || 620000,
-        outputTokens: Math.round(totalTokens * 0.32) || 290000,
-        totalTokens: Math.round(totalTokens * 0.5) || 910000,
-        cost: llmRecords.find(c => c.provider === 'OpenAI')?.amount || 48.60,
-      },
-      {
-        provider: 'Google Gemini',
-        model: 'Gemini 1.5 Flash',
-        requests: Math.round(totalTokens * 0.00035) || 380,
-        inputTokens: Math.round(totalTokens * 0.70) || 410000,
-        outputTokens: Math.round(totalTokens * 0.30) || 180000,
-        totalTokens: Math.round(totalTokens * 0.32) || 590000,
-        cost: llmRecords.find(c => c.provider === 'Google Gemini')?.amount || 11.40,
-      },
-      {
-        provider: 'Groq',
-        model: 'Llama-3.3-70B',
-        requests: Math.round(totalTokens * 0.00018) || 200,
-        inputTokens: Math.round(totalTokens * 0.71) || 240000,
-        outputTokens: Math.round(totalTokens * 0.29) || 100000,
-        totalTokens: Math.round(totalTokens * 0.18) || 340000,
-        cost: llmRecords.find(c => c.provider === 'Groq')?.amount || 7.20,
-      },
-    ];
+    const modelGroups = new Map<string, ModelUsageRow>();
+    for (const rec of llmRecords) {
+      const model = rec.modelName || 'Default Model';
+      const key = `${rec.provider}::${model}`;
+      const existing = modelGroups.get(key) || {
+        provider: rec.provider,
+        model,
+        requests: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        cost: 0,
+      };
+      const rowTotalTokens = rec.usageQuantity || ((rec.promptTokens || 0) + (rec.completionTokens || 0));
+      existing.requests += 1;
+      existing.inputTokens += rec.promptTokens || 0;
+      existing.outputTokens += rec.completionTokens || 0;
+      existing.totalTokens += rowTotalTokens;
+      existing.cost += rec.amount;
+      modelGroups.set(key, existing);
+    }
 
+    const models = Array.from(modelGroups.values()).sort((a, b) => b.cost - a.cost || b.totalTokens - a.totalTokens);
     const totalRequests = models.reduce((sum, m) => sum + m.requests, 0);
 
     return {
@@ -264,29 +321,33 @@ export default function Costs() {
     };
   }, [periodCosts]);
 
-  // WhatsApp metrics
+  // WhatsApp metrics (strictly from periodCosts)
   const whatsappUsageData = useMemo(() => {
     const waRecords = periodCosts.filter(c => c.category === 'WhatsApp');
     const totalCost = waRecords.reduce((sum, c) => sum + c.amount, 0);
-    const totalMessages = waRecords.reduce((sum, c) => sum + (c.usageQuantity || 0), 0) || 1120;
-    const sent = Math.round(totalMessages * 0.75);
-    const received = totalMessages - sent;
+    const totalMessages = waRecords.reduce((sum, c) => sum + (c.usageQuantity || 0), 0);
+    const sent = waRecords
+      .filter(c => !c.description.toLowerCase().includes('inbound'))
+      .reduce((sum, c) => sum + (c.usageQuantity || 0), 0);
+    const received = Math.max(0, totalMessages - sent);
 
     return {
       totalCost,
       totalMessages,
       sent,
       received,
-      templatesSent: Math.round(sent * 0.65),
-      serviceConversations: Math.round(received * 0.8),
+      templatesSent: waRecords
+        .filter(c => c.description.toLowerCase().includes('template'))
+        .reduce((sum, c) => sum + (c.usageQuantity || 0), 0),
+      serviceConversations: received,
     };
   }, [periodCosts]);
 
-  // Automation operations
+  // Automation operations (strictly from periodCosts)
   const automationUsageData = useMemo(() => {
     const autoRecords = periodCosts.filter(c => c.category === 'Automation');
     const totalCost = autoRecords.reduce((sum, c) => sum + c.amount, 0);
-    const totalOps = autoRecords.reduce((sum, c) => sum + (c.usageQuantity || 0), 0) || 1420;
+    const totalOps = autoRecords.reduce((sum, c) => sum + (c.usageQuantity || 0), 0);
 
     return {
       totalCost,
@@ -300,7 +361,7 @@ export default function Costs() {
     const monthLabels = monthHelper.last6Labels;
 
     return months.map(m => {
-      const records = operationalCosts.filter(c => c.date.startsWith(m));
+      const records = operationalCosts.filter(c => getMonthKeyFromDate(c.date) === m);
       const voice = records.filter(c => c.category === 'Voice & Telephony').reduce((s, c) => s + c.amount, 0);
       const aiVoice = records.filter(c => c.category === 'AI Voice Agent').reduce((s, c) => s + c.amount, 0);
       const llm = records.filter(c => c.category === 'LLM APIs').reduce((s, c) => s + c.amount, 0);
@@ -320,18 +381,11 @@ export default function Costs() {
         hosting: Number((hosting * curr.rate).toFixed(2)),
       };
     });
-  }, [operationalCosts, curr.rate, monthHelper]);
+  }, [operationalCosts, curr.rate, monthHelper, getMonthKeyFromDate]);
 
   // ─── Category Breakdown (Adding up to 100% of Total Operational Cost) ───
   const categoryBreakdown = useMemo(() => {
-    const categories = [
-      'Voice & Telephony',
-      'AI Voice Agent',
-      'LLM APIs',
-      'WhatsApp',
-      'Automation',
-      'Software & Hosting',
-    ];
+    const categories = [...COST_CATEGORIES];
 
     const categoryDescriptions: Record<string, string> = {
       'Voice & Telephony': 'Carrier lines, inbound & outbound minutes (Telnyx)',
@@ -930,17 +984,25 @@ export default function Costs() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#EDF0ED]">
-                    {llmUsageData.models.map(row => (
-                      <tr key={row.model} className="hover:bg-[#F5F6F4]/50 transition-colors">
-                        <td className="py-2.5 px-4 font-semibold text-[#171C19]">{row.provider}</td>
-                        <td className="py-2.5 px-4 font-mono text-[#087F5B] font-medium">{row.model}</td>
-                        <td className="py-2.5 px-4 font-mono text-right text-[#737B75]">{row.requests.toLocaleString()}</td>
-                        <td className="py-2.5 px-4 font-mono text-right text-[#737B75]">{row.inputTokens.toLocaleString()}</td>
-                        <td className="py-2.5 px-4 font-mono text-right text-[#737B75]">{row.outputTokens.toLocaleString()}</td>
-                        <td className="py-2.5 px-4 font-mono text-right font-semibold text-[#171C19]">{row.totalTokens.toLocaleString()}</td>
-                        <td className="py-2.5 px-4 font-mono text-right font-bold text-[#171C19]">{formatCost(row.cost)}</td>
+                    {llmUsageData.models.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="py-8 text-center text-xs text-[#737B75]">
+                          No LLM API usage records found for this period.
+                        </td>
                       </tr>
-                    ))}
+                    ) : (
+                      llmUsageData.models.map(row => (
+                        <tr key={`${row.provider}-${row.model}`} className="hover:bg-[#F5F6F4]/50 transition-colors">
+                          <td className="py-2.5 px-4 font-semibold text-[#171C19]">{row.provider}</td>
+                          <td className="py-2.5 px-4 font-mono text-[#087F5B] font-medium">{row.model}</td>
+                          <td className="py-2.5 px-4 font-mono text-right text-[#737B75]">{row.requests.toLocaleString()}</td>
+                          <td className="py-2.5 px-4 font-mono text-right text-[#737B75]">{row.inputTokens.toLocaleString()}</td>
+                          <td className="py-2.5 px-4 font-mono text-right text-[#737B75]">{row.outputTokens.toLocaleString()}</td>
+                          <td className="py-2.5 px-4 font-mono text-right font-semibold text-[#171C19]">{row.totalTokens.toLocaleString()}</td>
+                          <td className="py-2.5 px-4 font-mono text-right font-bold text-[#171C19]">{formatCost(row.cost)}</td>
+                        </tr>
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -1061,12 +1123,9 @@ export default function Costs() {
                 className="w-full text-xs font-medium text-[#171C19] bg-[#F5F6F4] border border-[#E8ECE8] rounded-lg px-2.5 py-1.5 cursor-pointer focus:bg-white focus:outline-none focus:border-[#087F5B] transition-colors"
               >
                 <option value="all">All Categories</option>
-                <option value="Voice & Telephony">Voice & Telephony</option>
-                <option value="AI Voice Agent">AI Voice Agent</option>
-                <option value="LLM APIs">LLM APIs</option>
-                <option value="WhatsApp">WhatsApp</option>
-                <option value="Automation">Automation</option>
-                <option value="Software & Hosting">Software & Hosting</option>
+                {COST_CATEGORIES.map(cat => (
+                  <option key={cat} value={cat}>{cat}</option>
+                ))}
               </select>
             </div>
 
@@ -1124,64 +1183,104 @@ export default function Costs() {
                   </td>
                 </tr>
               ) : (
-                filteredLedger.map(item => (
-                  <tr key={item.id} className="hover:bg-[#F5F6F4]/60 transition-colors">
-                    {/* Provider */}
-                    <td className="py-3 px-4">
-                      <span className="font-semibold text-[#171C19] text-xs block">
-                        {item.provider}
-                      </span>
-                      {item.modelName && (
-                        <span className="text-[10px] text-[#087F5B] font-mono block">
-                          {item.modelName}
-                        </span>
-                      )}
-                    </td>
+                filteredLedger.map(item => {
+                  const unitLower = (item.usageUnit || '').toLowerCase();
+                  const isVoiceCat = item.category === 'Voice & Telephony' || item.category === 'AI Voice Agent';
+                  const durationMin =
+                    unitLower === 'seconds' || unitLower === 'sec' || unitLower === 's'
+                      ? (item.usageQuantity || 0) / 60
+                      : unitLower === 'minutes' || unitLower === 'min' || unitLower === 'mins'
+                      ? item.usageQuantity || 0
+                      : (item.durationSeconds || 0) / 60;
+                  const computedRatePerMin = durationMin > 0 ? item.amount / durationMin : 0;
+                  const isFlagged = Boolean(item.needsReview) || (isVoiceCat && computedRatePerMin > 1.0);
+                  const reviewTooltip =
+                    item.reviewReason ||
+                    (isFlagged && durationMin > 0
+                      ? `High voice rate: $${computedRatePerMin.toFixed(2)}/min (exceeds $1.00/min)`
+                      : 'Flagged for cost review');
 
-                    {/* Category */}
-                    <td className="py-3 px-4">
-                      <span
-                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-medium"
-                        style={{
-                          backgroundColor: `${CATEGORY_COLORS[item.category] || '#737B75'}15`,
-                          color: CATEGORY_COLORS[item.category] || '#737B75',
-                        }}
-                      >
+                  return (
+                    <tr key={item.id} className="hover:bg-[#F5F6F4]/60 transition-colors">
+                      {/* Provider */}
+                      <td className="py-3 px-4">
+                        <span className="font-semibold text-[#171C19] text-xs block">
+                          {item.provider}
+                        </span>
+                        {item.modelName && (
+                          <span className="text-[10px] text-[#087F5B] font-mono block">
+                            {item.modelName}
+                          </span>
+                        )}
+                      </td>
+
+                      {/* Category */}
+                      <td className="py-3 px-4">
                         <span
-                          className="w-1.5 h-1.5 rounded-full"
-                          style={{ backgroundColor: CATEGORY_COLORS[item.category] || '#737B75' }}
-                        />
-                        {item.category}
-                      </span>
-                    </td>
-
-                    {/* Description */}
-                    <td className="py-3 px-4 text-[#737B75] max-w-xs">
-                      <span className="line-clamp-1 text-xs">{item.description}</span>
-                    </td>
-
-                    {/* Usage */}
-                    <td className="py-3 px-4 font-mono text-xs text-[#171C19]">
-                      {item.usageQuantity ? (
-                        <span>
-                          {item.usageQuantity.toLocaleString()} <span className="text-[#737B75] text-[11px]">{item.usageUnit || ''}</span>
+                          className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-medium"
+                          style={{
+                            backgroundColor: `${CATEGORY_COLORS[item.category] || '#737B75'}15`,
+                            color: CATEGORY_COLORS[item.category] || '#737B75',
+                          }}
+                        >
+                          <span
+                            className="w-1.5 h-1.5 rounded-full"
+                            style={{ backgroundColor: CATEGORY_COLORS[item.category] || '#737B75' }}
+                          />
+                          {item.category}
                         </span>
-                      ) : (
-                        <span className="text-[#9AA19B]">—</span>
-                      )}
-                    </td>
+                      </td>
 
-                    {/* Date */}
-                    <td className="py-3 px-4 text-[#737B75] text-xs font-mono">
-                      {item.date}
-                    </td>
+                      {/* Description */}
+                      <td className="py-3 px-4 text-[#737B75] max-w-xs">
+                        <span className="line-clamp-1 text-xs">{item.description}</span>
+                        {isFlagged && (
+                          <span
+                            title={reviewTooltip}
+                            className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-semibold"
+                          >
+                            <AlertTriangle size={11} className="text-amber-600 shrink-0" />
+                            Needs review
+                          </span>
+                        )}
+                      </td>
 
-                    {/* Amount */}
-                    <td className="py-3 px-4 text-right font-mono font-bold text-[#171C19] text-xs">
-                      {formatCost(item.amount)}
-                    </td>
-                  </tr>
-                ))
+                      {/* Usage */}
+                      <td className="py-3 px-4 font-mono text-xs text-[#171C19]">
+                        {item.usageQuantity !== undefined && item.usageQuantity !== null ? (
+                          <span>
+                            {item.usageQuantity.toLocaleString()}{' '}
+                            <span className="text-[#737B75] text-[11px]">{item.usageUnit || ''}</span>
+                            {(unitLower === 'seconds' || unitLower === 'sec' || unitLower === 's') && item.usageQuantity > 0 && (
+                              <span className="text-[#9AA19B] text-[10px] ml-1">
+                                ({(item.usageQuantity / 60).toFixed(1)} min)
+                              </span>
+                            )}
+                          </span>
+                        ) : (
+                          <span className="text-[#9AA19B]">—</span>
+                        )}
+                      </td>
+
+                      {/* Date */}
+                      <td className="py-3 px-4 text-[#737B75] text-xs font-mono">
+                        {item.date}
+                      </td>
+
+                      {/* Amount */}
+                      <td className="py-3 px-4 text-right font-mono font-bold text-[#171C19] text-xs">
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          {isFlagged && (
+                            <span title={reviewTooltip} className="text-amber-600">
+                              <AlertTriangle size={13} />
+                            </span>
+                          )}
+                          <span>{formatCost(item.amount)}</span>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>

@@ -98,7 +98,7 @@ export interface Call {
   callStatus?: string;
   date: string;
   duration: number; // seconds
-  cost: number;
+  cost: number; // USD
   outcome: CallOutcome;
   transcript?: string;
   aiSummary?: string;
@@ -108,6 +108,17 @@ export interface Call {
   linkedAppointmentId?: string;
   linkedDealId?: string;
   recordingUrl?: string;
+  costBreakdown?: {
+    telephony?: number;
+    aiVoice?: number;
+    llm?: number;
+    other?: number;
+  };
+  tokens?: {
+    model?: string;
+    promptTokens?: number;
+    completionTokens?: number;
+  };
 }
 
 export type MessageChannel = 'whatsapp' | 'sms';
@@ -184,11 +195,69 @@ export interface Automation {
   recentExecutions: AutomationExecution[];
 }
 
+export const COST_CATEGORIES = [
+  'Voice & Telephony',
+  'AI Voice Agent',
+  'LLM APIs',
+  'WhatsApp',
+  'Automation',
+  'Software & Hosting',
+] as const;
+
+export type CostCategory = (typeof COST_CATEGORIES)[number];
+
+export function normalizeCostCategory(raw?: string | null): CostCategory | 'Advertising' {
+  const val = (raw || '').trim().toLowerCase();
+  if (!val) return 'Software & Hosting';
+  if (val === 'advertising' || val === 'ads') return 'Advertising';
+  if (
+    val === 'voice & telephony' ||
+    val === 'telephony' ||
+    val === 'voice' ||
+    val === 'telnyx'
+  ) {
+    return 'Voice & Telephony';
+  }
+  if (
+    val === 'ai voice agent' ||
+    val === 'ai voice' ||
+    val === 'ai_voice' ||
+    val === 'vapi'
+  ) {
+    return 'AI Voice Agent';
+  }
+  if (
+    val === 'llm apis' ||
+    val === 'llm' ||
+    val === 'llm_apis' ||
+    val === 'openai' ||
+    val === 'gemini' ||
+    val === 'groq'
+  ) {
+    return 'LLM APIs';
+  }
+  if (
+    val === 'whatsapp' ||
+    val === 'meta whatsapp' ||
+    val === 'meta-whatsapp' ||
+    val === 'messaging'
+  ) {
+    return 'WhatsApp';
+  }
+  if (val === 'automation' || val === 'make' || val === 'make.com') {
+    return 'Automation';
+  }
+  if (val === 'software & hosting' || val === 'software' || val === 'hosting') {
+    return 'Software & Hosting';
+  }
+  return 'Software & Hosting';
+}
+
 export interface CostEntry {
   id: string;
-  category: string;
+  category: CostCategory | string;
   provider: string;
-  amount: number;
+  amount: number; // USD
   currency: string;
   date: string;
   description: string;
@@ -196,6 +265,13 @@ export interface CostEntry {
   usageUnit?: string;
   modelName?: string;
   recordType?: 'actual' | 'estimated' | 'illustrative';
+  callId?: string;
+  externalCallId?: string;
+  needsReview?: boolean;
+  reviewReason?: string;
+  durationSeconds?: number;
+  promptTokens?: number;
+  completionTokens?: number;
 }
 
 export interface BusinessBranding {

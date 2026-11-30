@@ -2,10 +2,11 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import { config } from './config';
-import type {
-  Lead, Appointment, Deal, Call, Conversation, Message,
-  Campaign, Automation, CostEntry, BusinessSettings, ActivityEvent,
-  OutboxEvent, OutboxStatus,
+import {
+  normalizeCostCategory,
+  type Lead, type Appointment, type Deal, type Call, type Conversation, type Message,
+  type Campaign, type Automation, type CostEntry, type BusinessSettings, type ActivityEvent,
+  type OutboxEvent, type OutboxStatus,
 } from '../src/types';
 
 export interface ApiKeyRecord {
@@ -766,6 +767,44 @@ export const db = {
     return localStore.calls;
   },
 
+  async findCallByExternalId(externalCallId: string): Promise<Call | null> {
+    if (!externalCallId) return null;
+    if (supabase) {
+      const { data, error } = await supabase
+        .from('calls')
+        .select('*')
+        .eq('external_call_id', externalCallId)
+        .limit(1)
+        .maybeSingle();
+      if (!error && data) {
+        return {
+          id: data.id,
+          leadId: data.lead_id,
+          customerName: data.customer_name,
+          direction: data.direction,
+          aiAgent: data.ai_agent,
+          phoneNumber: data.phone_number,
+          provider: data.provider || 'vapi',
+          externalCallId: data.external_call_id,
+          callStatus: data.call_status || 'completed',
+          date: data.date,
+          duration: data.duration,
+          cost: Number(data.cost),
+          outcome: data.outcome,
+          transcript: data.transcript,
+          aiSummary: data.ai_summary,
+          customerIntent: data.customer_intent,
+          questionsAndObjections: data.questions_and_objections || [],
+          nextAction: data.next_action,
+          linkedAppointmentId: data.linked_appointment_id,
+          linkedDealId: data.linked_deal_id,
+          recordingUrl: data.recording_url,
+        };
+      }
+    }
+    return localStore.calls.find(c => c.externalCallId === externalCallId) || null;
+  },
+
   async insertCall(call: Call): Promise<Call> {
     if (supabase) {
       const { error } = await supabase.from('calls').insert({
@@ -1055,40 +1094,83 @@ export const db = {
       if (!error && data) {
         return data.map(r => ({
           id: r.id,
-          category: r.category,
+          category: normalizeCostCategory(r.category),
           provider: r.provider,
           amount: Number(r.amount),
-          currency: r.currency,
+          currency: r.currency || 'USD',
           date: r.date,
           description: r.description,
-          usageQuantity: r.usage_quantity ? Number(r.usage_quantity) : undefined,
-          usageUnit: r.usage_unit,
-          modelName: r.model_name,
-          recordType: r.record_type,
+          usageQuantity: r.usage_quantity !== null && r.usage_quantity !== undefined ? Number(r.usage_quantity) : undefined,
+          usageUnit: r.usage_unit || undefined,
+          modelName: r.model_name || undefined,
+          recordType: r.record_type || 'actual',
+          callId: r.call_id || undefined,
+          externalCallId: r.external_call_id || undefined,
+          needsReview: Boolean(r.needs_review),
+          reviewReason: r.review_reason || undefined,
+          durationSeconds: r.duration_seconds !== null && r.duration_seconds !== undefined ? Number(r.duration_seconds) : undefined,
+          promptTokens: r.prompt_tokens !== null && r.prompt_tokens !== undefined ? Number(r.prompt_tokens) : undefined,
+          completionTokens: r.completion_tokens !== null && r.completion_tokens !== undefined ? Number(r.completion_tokens) : undefined,
         }));
       }
     }
-    return localStore.costs;
+    return localStore.costs.map(c => ({ ...c, category: normalizeCostCategory(c.category) }));
+  },
+
+  async getCostsByExternalCallId(externalCallId: string): Promise<CostEntry[]> {
+    if (!externalCallId) return [];
+    const allCosts = await this.getCosts();
+    return allCosts.filter(c => c.externalCallId === externalCallId);
   },
 
   async insertCost(cost: CostEntry): Promise<CostEntry> {
+    const normalized: CostEntry = {
+      ...cost,
+      category: normalizeCostCategory(cost.category),
+      currency: cost.currency || 'USD',
+      amount: Number(Number(cost.amount).toFixed(4)),
+    };
+
     if (supabase) {
-      await supabase.from('cost_entries').insert({
-        id: cost.id,
-        category: cost.category,
-        provider: cost.provider,
-        amount: cost.amount,
-        currency: cost.currency,
-        date: cost.date,
-        description: cost.description,
-        usage_quantity: cost.usageQuantity,
-        usage_unit: cost.usageUnit,
-        model_name: cost.modelName,
-        record_type: cost.recordType || 'actual',
-      });
+      const baseRow = {
+        id: normalized.id,
+        category: normalized.category,
+        provider: normalized.provider,
+        amount: normalized.amount,
+        currency: normalized.currency,
+        date: normalized.date,
+        description: normalized.description,
+        usage_quantity: normalized.usageQuantity ?? null,
+        usage_unit: normalized.usageUnit ?? null,
+        model_name: normalized.modelName ?? null,
+        record_type: normalized.recordType || 'actual',
+      };
+
+      const extendedRow = {
+        ...baseRow,
+        call_id: normalized.callId ?? null,
+        external_call_id: normalized.externalCallId ?? null,
+        needs_review: Boolean(normalized.needsReview),
+        review_reason: normalized.reviewReason ?? null,
+        duration_seconds: normalized.durationSeconds ?? null,
+        prompt_tokens: normalized.promptTokens ?? null,
+        completion_tokens: normalized.completionTokens ?? null,
+      };
+
+      const { error } = await supabase.from('cost_entries').insert(extendedRow);
+      if (error) {
+        // Fallback if SQL migration has not yet added the new cost_entries columns
+        if (error.message?.includes('column') || error.code === 'PGRST204') {
+          console.warn('[Database] cost_entries extended columns not yet migrated; inserting base row. Run the SQL migration to persist review/token metadata.');
+          const { error: baseErr } = await supabase.from('cost_entries').insert(baseRow);
+          if (baseErr && config.nodeEnv === 'production') throw baseErr;
+        } else if (config.nodeEnv === 'production') {
+          throw error;
+        }
+      }
     }
-    localStore.costs.unshift(cost);
-    return cost;
+    localStore.costs.unshift(normalized);
+    return normalized;
   },
 
   // Activities
