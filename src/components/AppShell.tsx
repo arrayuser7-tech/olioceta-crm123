@@ -7,6 +7,7 @@ import {
   Menu, X, LogOut, ChevronLeft, ShieldCheck,
 } from 'lucide-react';
 import BusinessLogo from './BusinessLogo';
+import NotificationCenter from './NotificationCenter';
 import {
   preloadSoundEffects,
   playDashboardEntranceSound,
@@ -15,6 +16,7 @@ import {
   unlockAudioContext,
 } from '../utils/soundEffects';
 import { playSound } from '@/services/audio/AudioManager';
+import { IndeterminateBar } from '@/components/ui/xevrion-loader-set';
 
 const navItems = [
   { path: '/', icon: LayoutDashboard, label: 'Dashboard' },
@@ -35,10 +37,22 @@ export default function AppShell() {
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [showWorkspaceBar, setShowWorkspaceBar] = useState(() => state.isLoading);
 
   const playEntrance = state.playDashboardEntrance;
   const dashboardAudioTriggeredRef = useRef(false);
   const dashboardStopTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (state.isLoading) {
+      setShowWorkspaceBar(true);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setShowWorkspaceBar(false);
+    }, 340);
+    return () => window.clearTimeout(timer);
+  }, [state.isLoading]);
 
   // Preload audio buffers (handles page refresh while already authenticated) and clean up on real unmount
   useEffect(() => {
@@ -341,7 +355,18 @@ export default function AppShell() {
               <ShieldCheck size={12} className="text-[#087F5B]" />
               Live Workspace
             </span>
+            <NotificationCenter />
           </div>
+          {showWorkspaceBar && (
+            <div className="absolute bottom-0 left-0 right-0 pointer-events-none">
+              <IndeterminateBar
+                done={!state.isLoading}
+                label="Loading workspace data"
+                doneLabel="Workspace ready"
+                className="max-w-none h-[2px] rounded-none bg-transparent text-[#087F5B]"
+              />
+            </div>
+          )}
         </header>
 
         {/* Page Container */}

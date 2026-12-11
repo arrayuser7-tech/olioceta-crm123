@@ -27,7 +27,10 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { Toast } from '@/components/ui';
+import { Spinner, PulseDots, SkeletonLines } from '@/components/ui/xevrion-loader-set';
+import { staggerStyle } from '@/components/AnimatedNumber';
 import BusinessLogo from '@/components/BusinessLogo';
+import { sanitizeProviderText } from '@/utils/providerLabels';
 import { api, type ApiKeyItem, type ApiKeyLogItem } from '@/api/client';
 import {
   playSound,
@@ -99,12 +102,13 @@ export default function Settings() {
   const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([]);
   const [apiKeyLogs, setApiKeyLogs] = useState<ApiKeyLogItem[]>([]);
   const [loadingKeys, setLoadingKeys] = useState(false);
+  const [creatingKey, setCreatingKey] = useState(false);
   const [showNewKeyModal, setShowNewKeyModal] = useState(false);
   const [newKeyName, setNewKeyName] = useState('');
   const [newKeyScopes, setNewKeyScopes] = useState<string[]>(['all']);
   const [createdKeyData, setCreatedKeyData] = useState<{ rawKey: string; name: string } | null>(null);
   const [copiedKey, setCopiedKey] = useState(false);
-  const [selectedCheatSheet, setSelectedCheatSheet] = useState<'vapi' | 'meta' | 'appointment' | 'stage' | 'make' | 'cost'>('vapi');
+  const [selectedCheatSheet, setSelectedCheatSheet] = useState<'voice' | 'lead' | 'appointment' | 'stage' | 'workflow' | 'cost'>('voice');
 
   const loadApiKeys = async () => {
     try {
@@ -135,6 +139,7 @@ export default function Settings() {
       return;
     }
     try {
+      setCreatingKey(true);
       const res = await api.createApiKey(newKeyName.trim(), newKeyScopes);
       if (res.success && res.apiKey) {
         setCreatedKeyData({ rawKey: res.apiKey.rawKey, name: res.apiKey.name });
@@ -148,6 +153,8 @@ export default function Settings() {
     } catch (err: any) {
       playSound('notifications.error');
       setToastMessage(err.message || 'Failed to generate API key');
+    } finally {
+      setCreatingKey(false);
     }
   };
 
@@ -474,7 +481,7 @@ export default function Settings() {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div>
+      <div style={staggerStyle(0, 260)}>
         <h2 className="text-xl font-semibold text-surface-900 tracking-tight">Business Settings & Preferences</h2>
         <p className="text-sm text-surface-500 mt-0.5">
           Manage business operating hours, appointment availability, and secure PIN access
@@ -482,7 +489,7 @@ export default function Settings() {
       </div>
 
       {/* Main Settings Navigation Tabs */}
-      <div className="flex border-b border-surface-200 gap-6 overflow-x-auto">
+      <div className="flex border-b border-surface-200 gap-6 overflow-x-auto" style={staggerStyle(65, 250)}>
         <button
           onClick={() => handleSelectSection('branding')}
           className={`pb-3 text-sm font-semibold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap border-b-2 ${
@@ -567,7 +574,7 @@ export default function Settings() {
 
       {/* SECTION: Business Branding */}
       {activeSection === 'branding' && (
-        <div className="space-y-6">
+        <div key="section-branding" className="space-y-6" style={staggerStyle(110, 260)}>
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             {/* Branding Form */}
             <div className="lg:col-span-7 space-y-6">
@@ -612,7 +619,8 @@ export default function Settings() {
                       </span>
                     )}
                     {logoTestStatus === 'loading' && (
-                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-surface-600 bg-surface-100 px-2 py-0.5 rounded-full">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-surface-600 bg-surface-100 px-2 py-0.5 rounded-full">
+                        <Spinner sizeClassName="size-3.5" className="text-primary-600" label="Checking URL" />
                         Checking URL...
                       </span>
                     )}
@@ -878,7 +886,7 @@ export default function Settings() {
 
       {/* SECTION: Business Hours */}
       {activeSection === 'hours' && (
-        <div className="card space-y-6 shadow-xs max-w-3xl">
+        <div key="section-hours" className="card space-y-6 shadow-xs max-w-3xl" style={staggerStyle(110, 260)}>
           <div>
             <h3 className="text-base font-semibold text-surface-900">Configure Business Hours</h3>
             <p className="text-xs text-surface-500 mt-0.5">
@@ -1087,7 +1095,7 @@ export default function Settings() {
 
       {/* SECTION: Business Profile */}
       {activeSection === 'profile' && (
-        <div className="card space-y-5 shadow-xs max-w-2xl">
+        <div key="section-profile" className="card space-y-5 shadow-xs max-w-2xl" style={staggerStyle(110, 260)}>
           <h3 className="text-base font-semibold text-surface-900">Business Profile Details</h3>
           <form onSubmit={handleSaveProfile} className="space-y-4">
             <div>
@@ -1172,7 +1180,7 @@ export default function Settings() {
 
       {/* SECTION: Booking & Availability */}
       {activeSection === 'appointments' && (
-        <div className="card space-y-5 shadow-xs max-w-2xl">
+        <div key="section-appointments" className="card space-y-5 shadow-xs max-w-2xl" style={staggerStyle(110, 260)}>
           <h3 className="text-base font-semibold text-surface-900">Appointment Scheduling Preferences</h3>
           <form onSubmit={handleSaveAptPreferences} className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1223,7 +1231,7 @@ export default function Settings() {
 
       {/* SECTION: PIN & Security */}
       {activeSection === 'security' && (
-        <div className="card space-y-5 shadow-xs max-w-lg">
+        <div key="section-security" className="card space-y-5 shadow-xs max-w-lg" style={staggerStyle(110, 260)}>
           <div>
             <h3 className="text-base font-semibold text-surface-900">Private Access 6-Digit PIN</h3>
             <p className="text-xs text-surface-500 mt-0.5">
@@ -1286,7 +1294,7 @@ export default function Settings() {
 
       {/* SECTION: Alerts & Notifications */}
       {activeSection === 'notifications' && (
-        <div className="card space-y-4 shadow-xs max-w-2xl">
+        <div key="section-notifications" className="card space-y-4 shadow-xs max-w-2xl" style={staggerStyle(110, 260)}>
           <h3 className="text-base font-semibold text-surface-900">Owner Alert Preferences</h3>
           <div className="space-y-3">
             {[
@@ -1323,7 +1331,7 @@ export default function Settings() {
 
       {/* SECTION: Sound & Audio */}
       {activeSection === 'sound' && (
-        <div className="space-y-6 max-w-4xl">
+        <div key="section-sound" className="space-y-6 max-w-4xl" style={staggerStyle(110, 260)}>
           {/* Global Controls Card */}
           <div className="card space-y-5 shadow-xs">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-surface-100">
@@ -1613,7 +1621,7 @@ export default function Settings() {
 
       {/* SECTION: API Keys & Automations */}
       {activeSection === 'apikeys' && (
-        <div className="space-y-6">
+        <div key="section-apikeys" className="space-y-6" style={staggerStyle(110, 260)}>
           {/* Header Card */}
           <div className="card p-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-surface-200">
@@ -1622,7 +1630,7 @@ export default function Settings() {
                   <Key size={18} className="text-primary-600" /> External Automation API Keys
                 </h4>
                 <p className="text-xs text-surface-500 mt-0.5">
-                  Secure access keys for Vapi AI voice agents, Meta Ads, Make.com scenarios, and custom webhooks.
+                  Secure access keys for Voice Provider agents, ad lead forms, Workflow Automation scenarios, and custom webhooks.
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -1635,7 +1643,11 @@ export default function Settings() {
                   className="btn btn-secondary text-xs flex items-center gap-1.5 cursor-pointer"
                   title="Refresh keys"
                 >
-                  <RefreshCw size={14} className={loadingKeys ? 'animate-spin' : ''} /> Refresh
+                  {loadingKeys ? (
+                    <Spinner sizeClassName="size-3.5" className="text-primary-600" label="Refreshing API keys" />
+                  ) : (
+                    <RefreshCw size={14} />
+                  )} Refresh
                 </button>
                 <button
                   onClick={() => {
@@ -1691,7 +1703,11 @@ export default function Settings() {
 
             {/* List of Active Keys */}
             <div className="mt-5 space-y-3">
-              {apiKeys.length === 0 ? (
+              {loadingKeys && apiKeys.length === 0 ? (
+                <div className="py-4 px-2">
+                  <SkeletonLines label="Loading API keys" lines={3} widths={["w-1/2", "w-5/6", "w-2/3"]} />
+                </div>
+              ) : apiKeys.length === 0 ? (
                 <div className="text-center py-8 text-surface-400 text-xs">
                   No API keys generated yet. Click "Generate New Key" above.
                 </div>
@@ -1703,7 +1719,7 @@ export default function Settings() {
                   >
                     <div className="space-y-1">
                       <div className="flex items-center gap-2">
-                        <span className="font-semibold text-sm text-surface-900">{key.name}</span>
+                        <span className="font-semibold text-sm text-surface-900">{sanitizeProviderText(key.name)}</span>
                         <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                           key.isActive ? 'bg-green-100 text-green-700' : 'bg-surface-200 text-surface-600'
                         }`}>
@@ -1766,7 +1782,7 @@ export default function Settings() {
                     <input
                       type="text"
                       required
-                      placeholder="e.g. Vapi AI Receptionist, Meta Lead Form"
+                      placeholder="e.g. Voice Provider Receptionist, Lead Form Webhook"
                       value={newKeyName}
                       onChange={e => setNewKeyName(e.target.value)}
                       className="input text-xs w-full"
@@ -1780,11 +1796,11 @@ export default function Settings() {
                     <div className="space-y-2 border border-surface-200 rounded-xl p-3 bg-surface-50 max-h-48 overflow-y-auto">
                       {[
                         { scope: 'all', label: 'Full Access (all endpoints)' },
-                        { scope: 'calls:ingest', label: 'calls:ingest (Vapi/Telnyx transcripts & audio)' },
-                        { scope: 'leads:write', label: 'leads:write (Meta/Google Ads lead forms)' },
+                        { scope: 'calls:ingest', label: 'calls:ingest (Voice & Number Provider transcripts & audio)' },
+                        { scope: 'leads:write', label: 'leads:write (Ad campaign & website lead forms)' },
                         { scope: 'appointments:write', label: 'appointments:write (Booking via voice/SMS)' },
-                        { scope: 'automations:report', label: 'automations:report (Make.com/Zapier logs)' },
-                        { scope: 'costs:ingest', label: 'costs:ingest (Token & telephony billing)' },
+                        { scope: 'automations:report', label: 'automations:report (Workflow Automation logs)' },
+                        { scope: 'costs:ingest', label: 'costs:ingest (Token & number billing)' },
                       ].map(item => (
                         <label key={item.scope} className="flex items-center gap-2 text-xs text-surface-700 cursor-pointer">
                           <input
@@ -1825,9 +1841,17 @@ export default function Settings() {
                     </button>
                     <button
                       type="submit"
-                      className="btn btn-primary text-xs cursor-pointer"
+                      disabled={creatingKey}
+                      className="btn btn-primary text-xs cursor-pointer flex items-center gap-2 disabled:opacity-70"
                     >
-                      Generate Key
+                      {creatingKey ? (
+                        <>
+                          <PulseDots label="Generating API key" className="text-white" />
+                          <span>Generating...</span>
+                        </>
+                      ) : (
+                        'Generate Key'
+                      )}
                     </button>
                   </div>
                 </form>
@@ -1847,11 +1871,11 @@ export default function Settings() {
             {/* Tabs for cheat sheets */}
             <div className="flex gap-2 border-b border-surface-200 pb-2 mb-4 overflow-x-auto">
               {[
-                { id: 'vapi', label: 'Vapi / Telnyx Calls' },
-                { id: 'meta', label: 'Meta / Google Ads Leads' },
+                { id: 'voice', label: 'Voice & Number Calls' },
+                { id: 'lead', label: 'Lead Capture Webhooks' },
                 { id: 'appointment', label: 'Appointment Booking' },
                 { id: 'stage', label: 'Pipeline Stage Move' },
-                { id: 'make', label: 'Make / Zapier Logs' },
+                { id: 'workflow', label: 'Workflow Automation Logs' },
                 { id: 'cost', label: 'Cost / Token Usage' },
               ].map(tab => (
                 <button
@@ -1873,15 +1897,15 @@ export default function Settings() {
 
             {/* Cheat Sheet Code Blocks */}
             <div className="bg-[#1e1e2e] text-[#cdd6f4] p-4 rounded-xl text-xs font-mono overflow-x-auto space-y-2">
-              {selectedCheatSheet === 'vapi' && (
+              {selectedCheatSheet === 'voice' && (
                 <>
-                  <div className="text-emerald-400 font-bold"># Ingest Call Audio, Transcript & Objections from Vapi / Telnyx Voice Agent</div>
+                  <div className="text-emerald-400 font-bold"># Ingest Call Audio, Transcript & Objections from Voice / Number Provider</div>
                   <div>POST /api/calls/ingest</div>
-                  <div className="text-surface-400">Headers: X-API-Key: oli_live_vapi_agent_...</div>
+                  <div className="text-surface-400">Headers: X-API-Key: oli_live_voice_agent_...</div>
                   <div className="text-surface-400"># Optional audio field: "recordingUrl" (also accepts "audioUrl" or "recording_url", http/https)</div>
                   <div className="text-surface-300">
 {`{
-  "callId": "vapi-call-98765",
+  "callId": "voice-call-98765",
   "customerName": "Robert Vance",
   "phoneNumber": "+15552349988",
   "direction": "inbound",
@@ -1889,7 +1913,7 @@ export default function Settings() {
   "duration": 142,
   "cost": 0.08,
   "outcome": "answered",
-  "recordingUrl": "https://storage.vapi.ai/recordings/call-98765.wav",
+  "recordingUrl": "https://cdn.example.com/recordings/call-98765.wav",
   "transcript": "Caller inquired about dental implant consultation fees...",
   "customerIntent": "Inquiry regarding implant cost",
   "questionsAndObjections": ["Is sedation available?", "Insurance coverage?"],
@@ -1904,11 +1928,11 @@ export default function Settings() {
                 </>
               )}
 
-              {selectedCheatSheet === 'meta' && (
+              {selectedCheatSheet === 'lead' && (
                 <>
-                  <div className="text-emerald-400 font-bold"># Inbound Lead Webhook (Meta Ads / Website / Zapier)</div>
+                  <div className="text-emerald-400 font-bold"># Inbound Lead Webhook (Ad Campaigns / Website / Workflow Automation)</div>
                   <div>POST /api/leads</div>
-                  <div className="text-surface-400">Headers: X-API-Key: oli_live_meta_ads_...</div>
+                  <div className="text-surface-400">Headers: X-API-Key: oli_live_lead_webhook_...</div>
                   <div className="text-surface-300">
 {`{
   "name": "Jessica Taylor",
@@ -1926,7 +1950,7 @@ export default function Settings() {
                 <>
                   <div className="text-emerald-400 font-bold"># Direct Booking (Auto-creates lead & advances pipeline to meeting_booked)</div>
                   <div>POST /api/appointments</div>
-                  <div className="text-surface-400">Headers: X-API-Key: oli_live_vapi_agent_...</div>
+                  <div className="text-surface-400">Headers: X-API-Key: oli_live_voice_agent_...</div>
                   <div className="text-surface-300">
 {`{
   "customerName": "Michael Scott",
@@ -1953,16 +1977,16 @@ export default function Settings() {
                 </>
               )}
 
-              {selectedCheatSheet === 'make' && (
+              {selectedCheatSheet === 'workflow' && (
                 <>
-                  <div className="text-emerald-400 font-bold"># Make.com / n8n Automation Execution Log</div>
+                  <div className="text-emerald-400 font-bold"># Workflow Automation Execution Log</div>
                   <div>POST /api/automations/auto-001/executions</div>
-                  <div className="text-surface-400">Headers: X-API-Key: oli_live_make_com_...</div>
+                  <div className="text-surface-400">Headers: X-API-Key: oli_live_workflow_...</div>
                   <div className="text-surface-300">
 {`{
   "status": "success",
   "relatedCustomer": "David Kim",
-  "message": "Automated SMS confirmation dispatched via Twilio gateway."
+  "message": "Automated SMS confirmation dispatched via Number Provider gateway."
 }`}
                   </div>
                 </>
@@ -1976,7 +2000,7 @@ export default function Settings() {
                   <div className="text-surface-300">
 {`{
   "category": "AI Voice",
-  "provider": "Vapi",
+  "provider": "Voice Provider",
   "amount": 0.12,
   "description": "Voice conversation synth (2.4 min)",
   "usageQuantity": 144,
@@ -2010,7 +2034,13 @@ export default function Settings() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-surface-100">
-                  {apiKeyLogs.length === 0 ? (
+                  {loadingKeys && apiKeyLogs.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="p-5">
+                        <SkeletonLines label="Loading API key audit logs" lines={3} widths={["w-2/3", "w-full", "w-4/5"]} />
+                      </td>
+                    </tr>
+                  ) : apiKeyLogs.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="py-6 text-center text-surface-400">
                         No external API requests logged yet.
@@ -2048,7 +2078,10 @@ export default function Settings() {
       )}
 
       {/* Managed System Separation Footer Notice */}
-      <div className="p-4 rounded-2xl bg-surface-50 border border-surface-200/70 flex items-start gap-3">
+      <div
+        className="p-4 rounded-2xl bg-surface-50 border border-surface-200/70 flex items-start gap-3"
+        style={staggerStyle(180, 250)}
+      >
         <ShieldCheck size={18} className="text-primary-600 flex-shrink-0 mt-0.5" />
         <p className="text-xs text-surface-500 leading-relaxed">
           <strong>Security & Stability Architecture:</strong> Automated agent system prompts, orchestration hooks, API tokens, and telephony carrier gateways are managed and protected on isolated enterprise cloud infrastructure to ensure 24/7 uptime without risk of broken business logic.

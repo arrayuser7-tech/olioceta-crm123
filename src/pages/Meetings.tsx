@@ -9,6 +9,8 @@ import {
   SearchInput,
   EmptyState,
 } from '@/components/ui';
+import { SkeletonLines } from '@/components/ui/xevrion-loader-set';
+import { staggerStyle, rowStaggerStyle } from '@/components/AnimatedNumber';
 import {
   Calendar as CalendarIcon,
   Clock,
@@ -166,10 +168,10 @@ export default function Meetings() {
 
       // Search query
       if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
-        const matchName = apt.customerName.toLowerCase().includes(q);
-        const matchType = apt.type.toLowerCase().includes(q);
-        const matchLocation = apt.location.toLowerCase().includes(q);
+        const q = searchQuery.trim().toLowerCase();
+        const matchName = (apt.customerName || '').toLowerCase().includes(q);
+        const matchType = (apt.type || '').toLowerCase().includes(q);
+        const matchLocation = (apt.location || '').toLowerCase().includes(q);
         const matchDoctor = (apt.assignedTo || '').toLowerCase().includes(q);
         if (!matchName && !matchType && !matchLocation && !matchDoctor) return false;
       }
@@ -278,11 +280,11 @@ export default function Meetings() {
   // ─── Lead Selection Search ───
   const matchingLeads = useMemo(() => {
     if (!leadSearch.trim()) return state.leads.slice(0, 5);
-    const q = leadSearch.toLowerCase();
+    const q = leadSearch.trim().toLowerCase();
     return state.leads.filter(l =>
-      l.name.toLowerCase().includes(q) ||
-      l.phone.includes(q) ||
-      l.email.toLowerCase().includes(q)
+      (l.name || '').toLowerCase().includes(q) ||
+      (l.phone || '').toLowerCase().includes(q) ||
+      (l.email || '').toLowerCase().includes(q)
     );
   }, [state.leads, leadSearch]);
 
@@ -308,7 +310,7 @@ export default function Meetings() {
         phone: formPhone.trim(),
         email: formEmail.trim() || `${formName.toLowerCase().replace(/\s+/g, '.')}@email.com`,
         source: 'manual',
-        status: 'new',
+        status: 'booked',
         temperature: 'warm',
         pipelineStage: 'meeting_booked',
         stageHistory: ['leads', 'meeting_booked'],
@@ -416,7 +418,10 @@ export default function Meetings() {
   return (
     <div className="space-y-5 pb-8">
       {/* ─── Header & Controls Bar ─── */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-3 border-b border-[#EDF0ED]">
+      <div
+        className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-3 border-b border-[#EDF0ED]"
+        style={staggerStyle(0, 250)}
+      >
         <div>
           <h2 className="text-xl font-semibold text-[#171C19] tracking-[-0.02em]">
             Meetings & Calendar
@@ -488,7 +493,10 @@ export default function Meetings() {
 
       {/* ─── Active Dashboard Filter Banner ─── */}
       {(statusParam || periodParam) && (
-        <div className="flex items-center justify-between p-3 px-4 rounded-xl bg-[#EAF5EF] border border-[#087F5B]/20 text-xs text-[#075C46] shadow-xs">
+        <div
+          className="flex items-center justify-between p-3 px-4 rounded-xl bg-[#EAF5EF] border border-[#087F5B]/20 text-xs text-[#075C46] shadow-xs"
+          style={staggerStyle(45, 240)}
+        >
           <div className="flex items-center gap-2">
             <Filter size={14} className="text-[#087F5B]" />
             <span>
@@ -511,7 +519,10 @@ export default function Meetings() {
       )}
 
       {/* ─── Filters & Search Toolbar ─── */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-white p-3 rounded-xl border border-[#E8ECE8] shadow-[0_1px_2px_rgba(23,28,25,0.02)]">
+      <div
+        className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-white p-3 rounded-xl border border-[#E8ECE8] shadow-[0_1px_2px_rgba(23,28,25,0.02)]"
+        style={staggerStyle(80, 250)}
+      >
         <TabGroup
           tabs={statusTabs}
           activeTab={activeStatusFilter}
@@ -539,7 +550,7 @@ export default function Meetings() {
       </div>
 
       {/* ─── Navigation Header (Date, Prev, Next, Today) ─── */}
-      <div className="flex items-center justify-between px-1">
+      <div className="flex items-center justify-between px-1" style={staggerStyle(125, 240)}>
         <div className="flex items-center gap-3">
           <h3 className="text-base font-semibold text-[#171C19] tracking-tight">
             {viewMode === 'day' && currentDate.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}
@@ -580,7 +591,11 @@ export default function Meetings() {
 
       {/* ─── CALENDAR VIEW 1: DAILY VIEW ─── */}
       {viewMode === 'day' && (
-        <div className="bg-white rounded-xl border border-[#E8ECE8] shadow-[0_1px_3px_rgba(23,28,25,0.03)] overflow-hidden">
+        <div
+          key="view-day"
+          className="bg-white rounded-xl border border-[#E8ECE8] shadow-[0_1px_3px_rgba(23,28,25,0.03)] overflow-hidden"
+          style={staggerStyle(165, 260)}
+        >
           <div className="p-3.5 border-b border-[#EDF0ED] bg-[#F5F6F4]/50 flex items-center justify-between">
             <span className="text-xs font-semibold text-[#737B75] uppercase tracking-wide">
               {currentDate.toLocaleDateString('en-US', { weekday: 'long' })} Schedule Timeline
@@ -597,7 +612,7 @@ export default function Meetings() {
             </div>
           ) : (
             <div className="divide-y divide-[#EDF0ED]">
-              {timelineHours.map(hour => {
+              {timelineHours.map((hour, idx) => {
                 const hourFormatted = String(hour).padStart(2, '0') + ':00';
                 const nextHourFormatted = String(hour + 1).padStart(2, '0') + ':00';
                 const slotAppointments = filteredAppointments.filter(
@@ -607,6 +622,7 @@ export default function Meetings() {
                 return (
                   <div
                     key={hour}
+                    style={rowStaggerStyle(idx, 200, 18, 12, 200)}
                     className="flex min-h-[72px] hover:bg-[#F5F6F4]/40 transition-colors group"
                   >
                     {/* Time Label Column */}
@@ -666,7 +682,11 @@ export default function Meetings() {
 
       {/* ─── CALENDAR VIEW 2: WEEKLY VIEW ─── */}
       {viewMode === 'week' && (
-        <div className="bg-white rounded-xl border border-[#E8ECE8] shadow-[0_1px_3px_rgba(23,28,25,0.03)] overflow-x-auto">
+        <div
+          key="view-week"
+          className="bg-white rounded-xl border border-[#E8ECE8] shadow-[0_1px_3px_rgba(23,28,25,0.03)] overflow-x-auto"
+          style={staggerStyle(165, 260)}
+        >
           <div className="min-w-[850px]">
             {/* Week Days Header Row */}
             <div className="grid grid-cols-8 border-b border-[#EDF0ED] bg-[#F5F6F4]/70">
@@ -763,7 +783,11 @@ export default function Meetings() {
 
       {/* ─── CALENDAR VIEW 3: MONTHLY VIEW ─── */}
       {viewMode === 'month' && (
-        <div className="bg-white rounded-xl border border-[#E8ECE8] shadow-[0_1px_3px_rgba(23,28,25,0.03)] overflow-hidden">
+        <div
+          key="view-month"
+          className="bg-white rounded-xl border border-[#E8ECE8] shadow-[0_1px_3px_rgba(23,28,25,0.03)] overflow-hidden"
+          style={staggerStyle(165, 260)}
+        >
           {/* Header weekdays */}
           <div className="grid grid-cols-7 border-b border-[#EDF0ED] bg-[#F5F6F4]/70">
             {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(d => (
@@ -852,8 +876,12 @@ export default function Meetings() {
 
       {/* ─── CALENDAR VIEW 4: LIST VIEW ─── */}
       {viewMode === 'list' && (
-        <div className="card !p-0 overflow-hidden shadow-xs">
-          {filteredAppointments.length === 0 ? (
+        <div key="view-list" className="card !p-0 overflow-hidden shadow-xs" style={staggerStyle(165, 260)}>
+          {state.isLoading && filteredAppointments.length === 0 ? (
+            <div className="p-6">
+              <SkeletonLines label="Loading appointments" lines={4} widths={["w-1/2", "w-full", "w-5/6", "w-2/3"]} />
+            </div>
+          ) : filteredAppointments.length === 0 ? (
             <EmptyState
               icon={<CalendarIcon size={36} />}
               title="No appointments found"
@@ -883,10 +911,11 @@ export default function Meetings() {
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredAppointments.map(apt => (
+                  {filteredAppointments.map((apt, idx) => (
                     <tr
                       key={apt.id}
                       onClick={() => setSelectedApt(apt)}
+                      style={rowStaggerStyle(idx, 200, 22, 12, 220)}
                       className="hover:bg-[#F5F6F4]/70 cursor-pointer"
                     >
                       <td>
@@ -1011,10 +1040,10 @@ export default function Meetings() {
                     >
                       <div>
                         <span className="block text-[#171C19]">{l.name}</span>
-                        <span className="text-[11px] text-[#737B75]">{l.phone} • {l.email}</span>
+                        <span className="text-[11px] text-[#737B75]">{[l.phone, l.email].filter(Boolean).join(' • ') || 'No contact info'}</span>
                       </div>
                       <span className="badge bg-[#F5F6F4] text-[#737B75] text-[10px]">
-                        Stage: {l.pipelineStage.replace('_', ' ')}
+                        Stage: {(l.pipelineStage || 'leads').replace(/_/g, ' ')}
                       </span>
                     </div>
                   );
@@ -1243,6 +1272,17 @@ export default function Meetings() {
                       Mark No-Show
                     </button>
                   </>
+                )}
+                {(selectedApt.status === 'cancelled' || selectedApt.status === 'no_show') && (
+                  <button
+                    onClick={() => {
+                      setRescheduleData({ date: selectedApt.date, time: selectedApt.time });
+                      setIsRescheduleOpen(true);
+                    }}
+                    className="btn-primary text-xs py-1.5 bg-[#087F5B] hover:bg-[#075C46]"
+                  >
+                    Reschedule Appointment
+                  </button>
                 )}
               </div>
 

@@ -21,6 +21,24 @@ import {
 } from '../types';
 
 import { api, ApiError, getAuthToken, removeAuthToken } from '../api/client';
+import { normalizeExplicitLeadStatus, resolveLeadStatus } from '../utils/leadStatus';
+
+function applyLeadLifecycleStatuses(
+  leads: Lead[],
+  appointments: Appointment[],
+  deals: Deal[],
+  options?: { targetLeadId?: string; forceFromEntities?: boolean },
+): Lead[] {
+  const nowMs = Date.now();
+  return leads.map(lead => {
+    if (options?.targetLeadId && lead.id !== options.targetLeadId) return lead;
+    const nextStatus = resolveLeadStatus(lead, appointments, deals, {
+      nowMs,
+      forceFromEntities: options?.forceFromEntities,
+    });
+    return lead.status === nextStatus ? lead : { ...lead, status: nextStatus };
+  });
+}
 
 // ─── State shape ───
 export interface CRMState {
@@ -62,6 +80,7 @@ export type CRMAction =
   | { type: 'ADD_DEAL'; deal: Deal }
   | { type: 'UPDATE_DEAL'; deal: Deal }
   | { type: 'DELETE_DEAL'; id: string }
+  | { type: 'SYNC_LEAD_LIFECYCLES' }
   | { type: 'UPDATE_SETTINGS'; settings: Partial<BusinessSettings> }
   | { type: 'CHANGE_PIN'; newPin: string };
 
@@ -117,8 +136,18 @@ function crmReducer(state: CRMState, action: CRMAction): CRMState {
     case 'SET_LOADING':
       return { ...state, isLoading: action.isLoading };
 
-    case 'SET_INITIAL_DATA':
-      return { ...state, ...action.payload, isLoading: false };
+    case 'SET_INITIAL_DATA': {
+      const nextAppointments = action.payload.appointments ?? state.appointments;
+      const nextDeals = action.payload.deals ?? state.deals;
+      const baseLeads = action.payload.leads ?? state.leads;
+      const nextLeads = applyLeadLifecycleStatuses(baseLeads, nextAppointments, nextDeals);
+      return {
+        ...state,
+        ...action.payload,
+        leads: nextLeads,
+        isLoading: false,
+      };
+    }
 
     case 'SET_BRANDING':
       return {
@@ -159,8 +188,13 @@ function crmReducer(state: CRMState, action: CRMAction): CRMState {
       removeAuthToken();
       return { ...state, isAuthenticated: false, playDashboardEntrance: false };
 
-    case 'ADD_LEAD':
-      return { ...state, leads: [action.lead, ...state.leads] };
+    case 'ADD_LEAD': {
+      const normalizedLead: Lead = {
+        ...action.lead,
+        status: normalizeExplicitLeadStatus(action.lead.status, action.lead.dateReceived),
+      };
+      return { ...state, leads: [normalizedLead, ...state.leads] };
+    }
 
     case 'UPDATE_LEAD':
       return {
@@ -189,30 +223,105 @@ function crmReducer(state: CRMState, action: CRMAction): CRMState {
         ),
       };
 
-    case 'ADD_APPOINTMENT':
-      return { ...state, appointments: [action.appointment, ...state.appointments] };
+    case 'ADD_APPOINTMENT': {
+      const nextAppointments = [action.appointment, ...state.appointments];
+      const nextLeads = applyLeadLifecycleStatuses(state.leads, nextAppointments, state.deals, {
+        targetLeadId: action.appointment.leadId,
+        forceFromEntities: true,
+      }).map(l => {
+        if (l.id !== action.appointment.leadId) return l;
+        const history = l.stageHistory || [l.pipelineStage];
+        const newHistory = history.includes('meeting_booked') ? history : [...history, 'meeting_booked' as const];
+        const nextStage: PipelineStage = l.pipelineStage === 'deal_won' ? 'deal_won' : 'meeting_booked';
+        return {
+          ...l,
+          pipelineStage: nextStage,
+          stageHistory: newHistory,
+          nextAction: `${action.appointment.type} on ${action.appointment.date} at ${action.appointment.time}`,
+        };
+      });
+      return { ...state, appointments: nextAppointments, leads: nextLeads };
+    }
 
-    case 'UPDATE_APPOINTMENT':
+    case 'UPDATE_APPOINTMENT': {
+      const nextAppointments = state.appointments.map(a =>
+        a.id === action.appointment.id ? action.appointment : a,
+      );
+      const nextLeads = applyLeadLifecycleStatuses(state.leads, nextAppointments, state.deals, {
+        targetLeadId: action.appointment.leadId,
+        forceFromEntities: true,
+      }).map(l => {
+        if (l.id !== action.appointment.leadId) return l;
+        if (action.appointment.status === 'upcoming' && l.pipelineStage !== 'deal_won') {
+          const history = l.stageHistory || [l.pipelineStage];
+          const newHistory = history.includes('meeting_booked') ? history : [...history, 'meeting_booked' as const];
+          return {
+            ...l,
+            pipelineStage: 'meeting_booked' as const,
+            stageHistory: newHistory,
+            nextAction: `${action.appointment.type} on ${action.appointment.date} at ${action.appointment.time}`,
+          };
+        }
+        return l;
+      });
+      return { ...state, appointments: nextAppointments, leads: nextLeads };
+    }
+
+    case 'ADD_DEAL': {
+      const nextDeals = [action.deal, ...state.deals];
+      const nextLeads = applyLeadLifecycleStatuses(state.leads, state.appointments, nextDeals, {
+        targetLeadId: action.deal.leadId,
+        forceFromEntities: true,
+      }).map(l => {
+        if (l.id !== action.deal.leadId || action.deal.status !== 'won') return l;
+        const history = l.stageHistory || [l.pipelineStage];
+        const newHistory = history.includes('deal_won') ? history : [...history, 'deal_won' as const];
+        return { ...l, pipelineStage: 'deal_won' as const, stageHistory: newHistory };
+      });
+      return { ...state, deals: nextDeals, leads: nextLeads };
+    }
+
+    case 'UPDATE_DEAL': {
+      const nextDeals = state.deals.map(d => (d.id === action.deal.id ? action.deal : d));
+      const nextLeads = applyLeadLifecycleStatuses(state.leads, state.appointments, nextDeals, {
+        targetLeadId: action.deal.leadId,
+        forceFromEntities: true,
+      }).map(l => {
+        if (l.id !== action.deal.leadId) return l;
+        const history = l.stageHistory || [l.pipelineStage];
+        if (action.deal.status === 'won') {
+          const newHistory = history.includes('deal_won') ? history : [...history, 'deal_won' as const];
+          return { ...l, pipelineStage: 'deal_won' as const, stageHistory: newHistory };
+        }
+        if (l.pipelineStage === 'deal_won') {
+          const prevStage = history.filter(s => s !== 'deal_won').slice(-1)[0] || 'meeting_booked';
+          return { ...l, pipelineStage: prevStage as PipelineStage };
+        }
+        return l;
+      });
+      return { ...state, deals: nextDeals, leads: nextLeads };
+    }
+
+    case 'DELETE_DEAL': {
+      const deleted = state.deals.find(d => d.id === action.id);
+      const nextDeals = state.deals.filter(d => d.id !== action.id);
+      const nextLeads = deleted?.leadId
+        ? applyLeadLifecycleStatuses(state.leads, state.appointments, nextDeals, {
+            targetLeadId: deleted.leadId,
+            forceFromEntities: true,
+          })
+        : state.leads;
       return {
         ...state,
-        appointments: state.appointments.map(a =>
-          a.id === action.appointment.id ? action.appointment : a,
-        ),
+        deals: nextDeals,
+        leads: nextLeads,
       };
+    }
 
-    case 'ADD_DEAL':
-      return { ...state, deals: [action.deal, ...state.deals] };
-
-    case 'UPDATE_DEAL':
+    case 'SYNC_LEAD_LIFECYCLES':
       return {
         ...state,
-        deals: state.deals.map(d => (d.id === action.deal.id ? action.deal : d)),
-      };
-
-    case 'DELETE_DEAL':
-      return {
-        ...state,
-        deals: state.deals.filter(d => d.id !== action.id),
+        leads: applyLeadLifecycleStatuses(state.leads, state.appointments, state.deals),
       };
 
     case 'UPDATE_SETTINGS': {
@@ -300,6 +409,34 @@ export function CRMProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  // Silent background sync (only updates slices that succeed, never sets isLoading)
+  const silentSync = async () => {
+    try {
+      const results = await Promise.allSettled([
+        api.getLeads(),
+        api.getAppointments(),
+        api.getDeals(),
+        api.getCalls(),
+        api.getAutomations(),
+        api.getActivities(),
+      ]);
+
+      const payload: Partial<CRMState> = {};
+      if (results[0].status === 'fulfilled') payload.leads = results[0].value;
+      if (results[1].status === 'fulfilled') payload.appointments = results[1].value;
+      if (results[2].status === 'fulfilled') payload.deals = results[2].value;
+      if (results[3].status === 'fulfilled') payload.calls = results[3].value;
+      if (results[4].status === 'fulfilled') payload.automations = results[4].value;
+      if (results[5].status === 'fulfilled') payload.activities = results[5].value;
+
+      if (Object.keys(payload).length > 0) {
+        rawDispatch({ type: 'SET_INITIAL_DATA', payload });
+      }
+    } catch {
+      // ignore transient background poll failure
+    }
+  };
+
   // ----------------------------------------------------------------
   // Mount: fetch branding & verify session
   // ----------------------------------------------------------------
@@ -336,6 +473,31 @@ export function CRMProvider({ children }: { children: ReactNode }) {
       rawDispatch({ type: 'SET_LOADING', isLoading: false });
     }
   }, []);
+
+  // Periodic background sync for live header notifications when authenticated
+  useEffect(() => {
+    if (!state.isAuthenticated) return;
+
+    const handleSyncIfVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void silentSync();
+      }
+    };
+
+    const intervalId = window.setInterval(handleSyncIfVisible, 30_000);
+    const lifecycleIntervalId = window.setInterval(() => {
+      rawDispatch({ type: 'SYNC_LEAD_LIFECYCLES' });
+    }, 60_000);
+    window.addEventListener('focus', handleSyncIfVisible);
+    document.addEventListener('visibilitychange', handleSyncIfVisible);
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.clearInterval(lifecycleIntervalId);
+      window.removeEventListener('focus', handleSyncIfVisible);
+      document.removeEventListener('visibilitychange', handleSyncIfVisible);
+    };
+  }, [state.isAuthenticated]);
 
   // ----------------------------------------------------------------
   // Clear dashboard entrance flag once the ~3.5s choreography finishes
@@ -501,9 +663,21 @@ export function CRMProvider({ children }: { children: ReactNode }) {
           );
         break;
       case 'DELETE_DEAL':
-        api.deleteDeal(action.id).catch((err) =>
-          console.error('Failed to delete deal:', err),
-        );
+        api
+          .deleteDeal(action.id)
+          .then(() => {
+            Promise.all([api.getDeals(), api.getLeads(), api.getActivities()]).then(
+              ([deals, leads, activities]) => {
+                rawDispatch({
+                  type: 'SET_INITIAL_DATA',
+                  payload: { deals, leads, activities },
+                });
+              },
+            );
+          })
+          .catch((err) =>
+            console.error('Failed to delete deal:', err),
+          );
         break;
       case 'UPDATE_SETTINGS':
         api

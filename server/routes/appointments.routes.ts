@@ -3,6 +3,7 @@ import { db } from '../db';
 import { requireAnyAuth, type AuthenticatedRequest } from '../middleware/auth';
 import { buildOutboxEvent, outboxDispatcher } from '../services/outbox.service';
 import type { Appointment, ActivityEvent, AppointmentStatus, Lead } from '../../src/types';
+import { resolveLeadStatus } from '../../src/utils/leadStatus';
 
 const router = Router();
 
@@ -78,13 +79,14 @@ router.post('/appointments', requireAnyAuth(['appointments:write']), async (req:
         resolvedLeadId = matched.id;
       } else {
         // Auto-create a new lead
+        const desiredAptStatus = (body.status || 'upcoming') as AppointmentStatus;
         const newLead: Lead = {
           id: `lead-${Date.now()}`,
           name,
           phone,
           email: email || `${name.toLowerCase().replace(/\s+/g, '.')}@placeholder.com`,
           source: 'api',
-          status: 'new',
+          status: desiredAptStatus === 'cancelled' ? 'cancelled' : 'booked',
           temperature: 'warm',
           pipelineStage: 'meeting_booked',
           stageHistory: ['leads', 'meeting_booked'],
@@ -138,11 +140,18 @@ router.post('/appointments', requireAnyAuth(['appointments:write']), async (req:
     const saved = await db.saveAppointmentWithOutbox(newAppointment, outboxEvent);
 
     if (saved.leadId) {
-      const lead = (await db.getLeads(true)).find(l => l.id === saved.leadId);
+      const [allLeads, allApts, allDeals] = await Promise.all([
+        db.getLeads(true),
+        db.getAppointments(false),
+        db.getDeals(false),
+      ]);
+      const lead = allLeads.find(l => l.id === saved.leadId);
       if (lead) {
         const history = lead.stageHistory || [lead.pipelineStage];
         const newHistory = history.includes('meeting_booked') ? history : [...history, 'meeting_booked' as const];
+        const nextStatus = resolveLeadStatus(lead, allApts, allDeals, { forceFromEntities: true });
         await db.updateLead(saved.leadId, {
+          status: nextStatus,
           pipelineStage: 'meeting_booked',
           stageHistory: newHistory,
           lastActivity: now,
@@ -213,6 +222,33 @@ router.patch('/appointments/:id', requireAnyAuth(['appointments:write']), async 
 
     const saved = await db.saveAppointmentWithOutbox(updatedAppointment, outboxEvent);
 
+    if (saved.leadId) {
+      const [allLeads, allApts, allDeals] = await Promise.all([
+        db.getLeads(true),
+        db.getAppointments(false),
+        db.getDeals(false),
+      ]);
+      const lead = allLeads.find(l => l.id === saved.leadId);
+      if (lead && !lead.isDeleted) {
+        const nextStatus = resolveLeadStatus(lead, allApts, allDeals, { forceFromEntities: true });
+        const isRescheduledOrActive = saved.status === 'upcoming';
+        const history = lead.stageHistory || [lead.pipelineStage];
+        const newHistory = isRescheduledOrActive && !history.includes('meeting_booked')
+          ? [...history, 'meeting_booked' as const]
+          : history;
+        await db.updateLead(saved.leadId, {
+          status: nextStatus,
+          ...(isRescheduledOrActive && lead.pipelineStage !== 'deal_won'
+            ? {
+                pipelineStage: 'meeting_booked',
+                stageHistory: newHistory,
+                nextAction: `${saved.type} on ${saved.date} at ${saved.time}`,
+              }
+            : {}),
+        });
+      }
+    }
+
     if (isManual && outboxEvent) {
       outboxDispatcher.triggerNow().catch(() => {});
     }
@@ -246,6 +282,10 @@ router.delete('/appointments/:id', requireAnyAuth(['appointments:write']), async
     }) : undefined;
 
     await db.softDeleteWithOutbox('appointments', id, outboxEvent);
+
+    if (existing.leadId) {
+      await db.syncLeadLifecycleStatus(existing.leadId, { forceFromEntities: true });
+    }
 
     if (isManual) {
       outboxDispatcher.triggerNow().catch(() => {});

@@ -161,7 +161,7 @@ async function runTests() {
       method: 'PATCH',
       headers: { Authorization: `Bearer ${sessionToken}` },
       body: {
-        status: 'qualified',
+        status: 'booked',
         urgency: 'low',
         notes: ['Note 1', 'Note 2'],
         aiQualification: 'High value client',

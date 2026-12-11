@@ -3,6 +3,7 @@ import { db } from '../db';
 import { requireAnyAuth, type AuthenticatedRequest } from '../middleware/auth';
 import { buildOutboxEvent, outboxDispatcher } from '../services/outbox.service';
 import type { Deal, ActivityEvent, DealStatus } from '../../src/types';
+import { resolveLeadStatus } from '../../src/utils/leadStatus';
 
 const router = Router();
 
@@ -63,17 +64,23 @@ router.post('/deals', requireAnyAuth(['deals:write']), async (req: Authenticated
     const saved = await db.saveDealWithOutbox(newDeal, outboxEvent);
 
     if (saved.leadId) {
-      if (isWon) {
-        const lead = (await db.getLeads(true)).find(l => l.id === saved.leadId);
-        if (lead) {
-          const history = lead.stageHistory || [lead.pipelineStage];
-          const newHistory = history.includes('deal_won') ? history : [...history, 'deal_won' as const];
-          await db.updateLead(saved.leadId, {
-            pipelineStage: 'deal_won',
-            stageHistory: newHistory,
-            lastActivity: now,
-          });
-        }
+      const [allLeads, allApts, allDeals] = await Promise.all([
+        db.getLeads(true),
+        db.getAppointments(false),
+        db.getDeals(false),
+      ]);
+      const lead = allLeads.find(l => l.id === saved.leadId);
+      if (lead && !lead.isDeleted) {
+        const nextStatus = resolveLeadStatus(lead, allApts, allDeals, { forceFromEntities: true });
+        const history = lead.stageHistory || [lead.pipelineStage];
+        const newHistory = isWon && !history.includes('deal_won')
+          ? [...history, 'deal_won' as const]
+          : history;
+        await db.updateLead(saved.leadId, {
+          status: nextStatus,
+          ...(isWon ? { pipelineStage: 'deal_won', stageHistory: newHistory } : {}),
+          lastActivity: now,
+        });
       }
 
       const act: ActivityEvent = {
@@ -136,14 +143,21 @@ router.patch('/deals/:id', requireAnyAuth(['deals:write']), async (req: Authenti
 
     const saved = await db.saveDealWithOutbox(updatedDeal, outboxEvent);
 
-    if (saved.leadId && patch.status !== undefined) {
+    if (saved.leadId) {
       const now = new Date().toISOString();
-      const lead = (await db.getLeads(true)).find(l => l.id === saved.leadId);
-      if (lead) {
+      const [allLeads, allApts, allDeals] = await Promise.all([
+        db.getLeads(true),
+        db.getAppointments(false),
+        db.getDeals(false),
+      ]);
+      const lead = allLeads.find(l => l.id === saved.leadId);
+      if (lead && !lead.isDeleted) {
+        const nextStatus = resolveLeadStatus(lead, allApts, allDeals, { forceFromEntities: true });
         const history = lead.stageHistory || [lead.pipelineStage];
         if (saved.status === 'won') {
           const newHistory = history.includes('deal_won') ? history : [...history, 'deal_won' as const];
           await db.updateLead(saved.leadId, {
+            status: nextStatus,
             pipelineStage: 'deal_won',
             stageHistory: newHistory,
             lastActivity: now,
@@ -151,7 +165,13 @@ router.patch('/deals/:id', requireAnyAuth(['deals:write']), async (req: Authenti
         } else if (lead.pipelineStage === 'deal_won') {
           const prevStage = history.filter(s => s !== 'deal_won').slice(-1)[0] || 'meeting_booked';
           await db.updateLead(saved.leadId, {
+            status: nextStatus,
             pipelineStage: prevStage as any,
+            lastActivity: now,
+          });
+        } else if (lead.status !== nextStatus) {
+          await db.updateLead(saved.leadId, {
+            status: nextStatus,
             lastActivity: now,
           });
         }
@@ -191,6 +211,10 @@ router.delete('/deals/:id', requireAnyAuth(['deals:write']), async (req: Authent
     }) : undefined;
 
     await db.softDeleteWithOutbox('deals', id, outboxEvent);
+
+    if (existing.leadId) {
+      await db.syncLeadLifecycleStatus(existing.leadId, { forceFromEntities: true });
+    }
 
     if (isManual) {
       outboxDispatcher.triggerNow().catch(() => {});

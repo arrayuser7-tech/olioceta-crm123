@@ -9,6 +9,8 @@ import {
   KPICard,
   EmptyState,
 } from '@/components/ui';
+import { SkeletonLines } from '@/components/ui/xevrion-loader-set';
+import { AnimatedNumber, staggerStyle, rowStaggerStyle } from '@/components/AnimatedNumber';
 import {
   AlertCircle,
   CheckCircle2,
@@ -197,7 +199,7 @@ export default function Deals() {
     }
 
     const matchedLead = state.leads.find(l => l.id === newSelectedLeadId) ||
-      state.leads.find(l => l.name.toLowerCase() === newCustomerName.trim().toLowerCase());
+      state.leads.find(l => (l.name || '').toLowerCase() === newCustomerName.trim().toLowerCase());
 
     const isWon = newStatus === 'won';
     const val = Number(newValueInput) || 0;
@@ -229,7 +231,7 @@ export default function Deals() {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4" style={staggerStyle(0, 260)}>
         <div>
           <h2 className="text-xl font-semibold text-surface-900 tracking-tight">Sales Decisions & Deals</h2>
           <p className="text-sm text-surface-500 mt-0.5">
@@ -256,35 +258,42 @@ export default function Deals() {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <KPICard
           title="Pending Pipeline Potential"
-          value={fmt(totalPipelinePotential)}
+          value={<AnimatedNumber value={totalPipelinePotential} delay={85} duration={460} formatter={fmt} />}
           subtitle={`${pendingCount} decisions awaiting owner review`}
           icon={<Clock size={20} />}
           className="border-warning-200 bg-warning-50/20"
+          style={staggerStyle(70, 260)}
         />
         <KPICard
           title="Total Revenue Generated"
-          value={fmt(totalClosedWonRevenue)}
+          value={<AnimatedNumber value={totalClosedWonRevenue} delay={135} duration={460} formatter={fmt} />}
           subtitle={`${wonCount} closed-won signed contracts`}
           icon={<FileCheck size={20} />}
           className="border-success-200 bg-success-50/20"
+          style={staggerStyle(120, 260)}
         />
         <KPICard
           title="Won Deals Count"
-          value={wonCount}
+          value={<AnimatedNumber value={wonCount} delay={185} duration={420} />}
           subtitle={`Conversion rate ${conversionRate}%`}
           icon={<CheckCircle2 size={20} />}
+          style={staggerStyle(170, 260)}
         />
         <KPICard
           title="Lost Opportunities"
-          value={lostCount}
+          value={<AnimatedNumber value={lostCount} delay={235} duration={420} />}
           subtitle="Documented with loss reasons"
           icon={<XCircle size={20} />}
+          style={staggerStyle(220, 260)}
         />
       </div>
 
       {/* Active Filter Banner */}
       {(statusParam || periodParam) && (
-        <div className="flex items-center justify-between p-3 px-4 rounded-xl bg-[#EAF5EF] border border-[#087F5B]/20 text-xs text-[#075C46] shadow-xs">
+        <div
+          className="flex items-center justify-between p-3 px-4 rounded-xl bg-[#EAF5EF] border border-[#087F5B]/20 text-xs text-[#075C46] shadow-xs"
+          style={staggerStyle(240, 240)}
+        >
           <div className="flex items-center gap-2">
             <Filter size={14} className="text-[#087F5B]" />
             <span>
@@ -306,7 +315,10 @@ export default function Deals() {
       )}
 
       {/* Tab bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-3 rounded-2xl border border-surface-200/60 shadow-xs">
+      <div
+        className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-3 rounded-2xl border border-surface-200/60 shadow-xs"
+        style={staggerStyle(265, 250)}
+      >
         <TabGroup
           tabs={tabs}
           activeTab={activeTab}
@@ -332,8 +344,12 @@ export default function Deals() {
       </div>
 
       {/* Deals List */}
-      <div className="card !p-0 overflow-hidden shadow-xs">
-        {filteredDeals.length === 0 ? (
+      <div className="card !p-0 overflow-hidden shadow-xs" style={staggerStyle(315, 260)}>
+        {state.isLoading && filteredDeals.length === 0 ? (
+          <div className="p-6">
+            <SkeletonLines label="Loading deals" lines={4} widths={["w-1/2", "w-full", "w-5/6", "w-3/4"]} />
+          </div>
+        ) : filteredDeals.length === 0 ? (
           <EmptyState
             icon={<FileCheck size={36} />}
             title="No deals in this category"
@@ -353,13 +369,14 @@ export default function Deals() {
                 </tr>
               </thead>
               <tbody>
-                {filteredDeals.map(deal => {
+                {filteredDeals.map((deal, idx) => {
                   const isPending = deal.status === 'pending';
                   const isWon = deal.status === 'won';
                   return (
                     <tr
                       key={deal.id}
                       onClick={() => handleOpenDeal(deal)}
+                      style={rowStaggerStyle(idx, 355, 24, 12, 220)}
                       className={`cursor-pointer ${
                         isPending
                           ? 'bg-amber-50/30 hover:bg-amber-50/60'

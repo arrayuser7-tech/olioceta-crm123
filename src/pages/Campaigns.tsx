@@ -7,6 +7,8 @@ import {
   SearchInput,
   EmptyState,
 } from '@/components/ui';
+import { SkeletonLines } from '@/components/ui/xevrion-loader-set';
+import { staggerStyle, rowStaggerStyle } from '@/components/AnimatedNumber';
 import {
   Megaphone,
   Users,
@@ -40,11 +42,12 @@ export default function Campaigns() {
 
   const filteredCustomers = useMemo(() => {
     if (!activeCampaign) return [];
+    const q = (customerSearchQuery || '').trim().toLowerCase();
+    if (!q) return activeCampaign.customers;
     return activeCampaign.customers.filter(cust => {
-      const q = customerSearchQuery.toLowerCase();
-      const matchName = cust.name.toLowerCase().includes(q);
-      const matchPhone = cust.phone.includes(q);
-      const matchStatus = cust.status.toLowerCase().includes(q);
+      const matchName = (cust.name || '').toLowerCase().includes(q);
+      const matchPhone = (cust.phone || '').toLowerCase().includes(q);
+      const matchStatus = (cust.status || '').toLowerCase().includes(q);
       return matchName || matchPhone || matchStatus;
     });
   }, [activeCampaign, customerSearchQuery]);
@@ -52,7 +55,7 @@ export default function Campaigns() {
   return (
     <div className="space-y-6">
       {/* Header with Status Indicator */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4" style={staggerStyle(0, 260)}>
         <div>
           <h2 className="text-xl font-semibold text-surface-900 tracking-tight">Campaigns & Outreach</h2>
           <p className="text-sm text-surface-500 mt-0.5">
@@ -65,8 +68,15 @@ export default function Campaigns() {
         </div>
       </div>
 
-      {state.campaigns.length === 0 ? (
-        <div className="card p-10 sm:p-14 text-center border border-dashed border-surface-300 bg-gradient-to-b from-white to-surface-50/60 rounded-2xl shadow-xs">
+      {state.isLoading && state.campaigns.length === 0 ? (
+        <div className="card p-6 rounded-2xl shadow-xs">
+          <SkeletonLines label="Loading campaigns" lines={4} widths={["w-1/3", "w-full", "w-5/6", "w-2/3"]} />
+        </div>
+      ) : state.campaigns.length === 0 ? (
+        <div
+          className="card p-10 sm:p-14 text-center border border-dashed border-surface-300 bg-gradient-to-b from-white to-surface-50/60 rounded-2xl shadow-xs"
+          style={staggerStyle(90, 280)}
+        >
           <div className="w-16 h-16 rounded-2xl bg-primary-50 border border-primary-100 text-primary-600 mx-auto flex items-center justify-center mb-4 shadow-2xs">
             <Megaphone size={28} />
           </div>
@@ -88,7 +98,10 @@ export default function Campaigns() {
       ) : (
         <>
           {/* Campaign Selector Pills */}
-          <div className="flex gap-2 p-1.5 bg-white rounded-2xl border border-surface-200/60 shadow-xs overflow-x-auto">
+          <div
+            className="flex gap-2 p-1.5 bg-white rounded-2xl border border-surface-200/60 shadow-xs overflow-x-auto"
+            style={staggerStyle(65, 250)}
+          >
             {state.campaigns.map(camp => {
               const isSelected = camp.id === activeCampaign?.id;
               return (
@@ -118,9 +131,9 @@ export default function Campaigns() {
           </div>
 
           {activeCampaign && (
-            <div className="space-y-6">
+            <div key={activeCampaign.id} className="space-y-6">
           {/* Campaign Overview Card */}
-          <div className="card space-y-5 shadow-xs">
+          <div className="card space-y-5 shadow-xs" style={staggerStyle(115, 260)}>
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-4 border-b border-surface-100">
               <div>
                 <div className="flex items-center gap-2">
@@ -143,9 +156,13 @@ export default function Campaigns() {
               </span>
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
                 {activeCampaign.metrics.map((m, idx) => (
-                  <div key={idx} className="p-3.5 rounded-xl bg-surface-50 border border-surface-200/60">
+                  <div
+                    key={idx}
+                    style={staggerStyle(160 + idx * 45, 240)}
+                    className="p-3.5 rounded-xl bg-surface-50 border border-surface-200/60"
+                  >
                     <span className="text-xs text-surface-500 block mb-1">{m.label}</span>
-                    <span className="text-xl font-bold text-surface-900 tracking-tight">{m.value}</span>
+                    <span className="text-xl font-bold text-surface-900 tracking-tight font-mono tabular-nums">{m.value}</span>
                   </div>
                 ))}
               </div>
@@ -153,7 +170,7 @@ export default function Campaigns() {
           </div>
 
           {/* Dynamic Customer List Table */}
-          <div className="card !p-0 overflow-hidden shadow-xs">
+          <div className="card !p-0 overflow-hidden shadow-xs" style={staggerStyle(240, 260)}>
             <div className="p-4 border-b border-surface-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h4 className="text-sm font-semibold text-surface-900">Campaign Prospects & Outcomes</h4>
@@ -193,10 +210,11 @@ export default function Campaigns() {
                     </tr>
                   </thead>
                   <tbody>
-                    {filteredCustomers.map(cust => (
+                    {filteredCustomers.map((cust, idx) => (
                       <tr
                         key={cust.id}
                         onClick={() => setSelectedCampaignCustomer(cust)}
+                        style={rowStaggerStyle(idx, 280, 22, 12, 220)}
                         className="hover:bg-primary-50/20"
                       >
                         <td>

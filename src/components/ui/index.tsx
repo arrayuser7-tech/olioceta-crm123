@@ -1,4 +1,4 @@
-import { useRef, useEffect, type ReactNode } from 'react';
+import { useRef, useEffect, type ReactNode, type CSSProperties } from 'react';
 import { X } from 'lucide-react';
 import { playSound } from '@/services/audio/AudioManager';
 
@@ -109,11 +109,11 @@ interface StatusBadgeProps {
 const statusColors: Record<string, string> = {
   // Lead status
   new: 'bg-[#EEF3F8] text-[#4778A8] border border-[#4778A8]/20',
-  contacted: 'bg-[#EEF3F8] text-[#4778A8] border border-[#4778A8]/20',
-  responded: 'bg-[#EAF5EF] text-[#087F5B] border border-[#087F5B]/20',
-  qualified: 'bg-[#EAF5EF] text-[#087F5B] border border-[#087F5B]/20',
-  unqualified: 'bg-[#F5F6F4] text-[#737B75] border border-[#E8ECE8]',
-  converted: 'bg-[#EAF5EF] text-[#087F5B] border border-[#087F5B]/20',
+  regular: 'bg-[#F5F6F4] text-[#5B635D] border border-[#DDE2DD]',
+  booked: 'bg-[#EAF5EF] text-[#087F5B] border border-[#087F5B]/20',
+  cancelled: 'bg-[#F5F6F4] text-[#737B75] border border-[#E8ECE8]',
+  dealed: 'bg-[#FBF4E8] text-[#B7791F] border border-[#B7791F]/20',
+  won: 'bg-[#EAF5EF] text-[#087F5B] border border-[#087F5B]/20',
   lost: 'bg-[#FAEEEE] text-[#C44D4D] border border-[#C44D4D]/20',
   // Temperature
   hot: 'bg-[#FAEEEE] text-[#C44D4D] border border-[#C44D4D]/20',
@@ -121,11 +121,9 @@ const statusColors: Record<string, string> = {
   cold: 'bg-[#EEF3F8] text-[#4778A8] border border-[#4778A8]/20',
   // Deal
   pending: 'bg-[#FBF4E8] text-[#B7791F] border border-[#B7791F]/20',
-  won: 'bg-[#EAF5EF] text-[#087F5B] border border-[#087F5B]/20',
   // Appointment
   upcoming: 'bg-[#EEF3F8] text-[#4778A8] border border-[#4778A8]/20',
   completed: 'bg-[#EAF5EF] text-[#087F5B] border border-[#087F5B]/20',
-  cancelled: 'bg-[#F5F6F4] text-[#737B75] border border-[#E8ECE8]',
   no_show: 'bg-[#FAEEEE] text-[#C44D4D] border border-[#C44D4D]/20',
   // Call
   answered: 'bg-[#EAF5EF] text-[#087F5B] border border-[#087F5B]/20',
@@ -144,24 +142,26 @@ const statusColors: Record<string, string> = {
 };
 
 export function StatusBadge({ status }: StatusBadgeProps) {
-  const colorClass = statusColors[status.toLowerCase()] || 'bg-[#F5F6F4] text-[#737B75] border border-[#E8ECE8]';
-  const label = status.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+  const safeStatus = String(status || 'unknown');
+  const colorClass = statusColors[safeStatus.toLowerCase()] || 'bg-[#F5F6F4] text-[#737B75] border border-[#E8ECE8]';
+  const label = safeStatus.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
   return <span className={`badge ${colorClass}`}>{label}</span>;
 }
 
 // ─── KPI Card ───
 interface KPICardProps {
   title: string;
-  value: string | number;
+  value: ReactNode;
   subtitle?: string;
   icon: ReactNode;
   trend?: { value: number; label: string };
   className?: string;
+  style?: CSSProperties;
 }
 
-export function KPICard({ title, value, subtitle, icon, trend, className = '' }: KPICardProps) {
+export function KPICard({ title, value, subtitle, icon, trend, className = '', style }: KPICardProps) {
   return (
-    <div className={`card ${className}`}>
+    <div className={`card ${className}`} style={style}>
       <div className="flex items-start justify-between mb-2">
         <div className="p-2 rounded-lg bg-[#EAF5EF] text-[#087F5B]">{icon}</div>
         {trend && (
@@ -170,7 +170,7 @@ export function KPICard({ title, value, subtitle, icon, trend, className = '' }:
           </span>
         )}
       </div>
-      <p className="text-2xl font-semibold text-[#171C19] tracking-tight font-mono">{value}</p>
+      <p className="text-2xl font-semibold text-[#171C19] tracking-tight font-mono tabular-nums">{value}</p>
       <p className="text-xs text-[#737B75] mt-0.5 font-medium">{title}</p>
       {subtitle && <p className="text-[11px] text-[#9AA19B] mt-0.5">{subtitle}</p>}
     </div>

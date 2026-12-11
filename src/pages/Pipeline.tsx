@@ -13,6 +13,7 @@ import {
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { StatusBadge, Toast, Modal } from '@/components/ui';
+import { AnimatedNumber, staggerStyle, rowStaggerStyle } from '@/components/AnimatedNumber';
 import {
   GripVertical, History, Check, ArrowRight, Sparkles,
 } from 'lucide-react';
@@ -160,10 +161,12 @@ function StageColumn({
   stage,
   leads,
   onCardClick,
+  columnIndex,
 }: {
   stage: (typeof STAGES)[0];
   leads: Lead[];
   onCardClick: (lead: Lead) => void;
+  columnIndex: number;
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: stage.key });
   const currentCount = leads.filter(l => l.pipelineStage === stage.key).length;
@@ -171,6 +174,7 @@ function StageColumn({
   return (
     <div
       ref={setNodeRef}
+      style={staggerStyle(140 + columnIndex * 55, 260)}
       className={`flex flex-col w-[300px] min-w-[300px] shrink-0 rounded-xl border-t-4 ${stage.borderColor} ${
         isOver ? 'bg-[#EAF5EF]/40 ring-2 ring-[#087F5B]' : 'bg-[#F5F6F4]/90 border-2 border-[#CCD3CC]'
       } transition-colors shadow-sm`}
@@ -475,7 +479,7 @@ export default function Pipeline() {
       >
         <div className="space-y-2">
         {/* Title Row */}
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center justify-between gap-3" style={staggerStyle(0, 250)}>
           <div>
             <h2 className="text-xl font-semibold text-[#171C19] tracking-[-0.02em]">
               Sales Pipeline
@@ -487,20 +491,24 @@ export default function Pipeline() {
 
           <div className="flex items-center gap-2 shrink-0">
             <span className="text-xs text-[#737B75] bg-white border border-[#CCD3CC] px-3 py-1.5 rounded-lg shadow-xs font-medium">
-              {state.leads.length} Total Unique Leads
+              <AnimatedNumber value={state.leads.length} delay={60} duration={400} /> Total Unique Leads
             </span>
           </div>
         </div>
 
         {/* Header Analytics Strip (6 stat tiles + lead-to-won velocity right-aligned) */}
-        <div className="bg-white rounded-xl border-2 border-[#CCD3CC] px-3 py-2 shadow-xs min-h-[72px] max-h-[88px] flex items-center justify-between gap-3 overflow-x-auto scrollbar-thin">
+        <div
+          className="bg-white rounded-xl border-2 border-[#CCD3CC] px-3 py-2 shadow-xs min-h-[72px] max-h-[88px] flex items-center justify-between gap-3 overflow-x-auto scrollbar-thin"
+          style={staggerStyle(55, 250)}
+        >
           <div className="flex items-center gap-2.5 shrink-0 flex-nowrap">
-            {STAGES.map(s => {
+            {STAGES.map((s, idx) => {
               const count = leadsByStage[s.key].length;
               const activeCount = state.leads.filter(l => l.pipelineStage === s.key).length;
               return (
                 <div
                   key={s.key}
+                  style={staggerStyle(80 + idx * 40, 240)}
                   className="px-3 py-1.5 rounded-lg bg-[#F5F6F4] border border-[#CCD3CC] shrink-0 min-w-[125px] flex flex-col justify-center"
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -512,19 +520,19 @@ export default function Pipeline() {
                     </span>
                   </div>
                   <p className="text-base font-bold font-mono text-[#171C19] leading-tight mt-0.5">
-                    {count}
+                    <AnimatedNumber value={count} delay={95 + idx * 40} duration={400} />
                   </p>
                 </div>
               );
             })}
           </div>
 
-          <div className="shrink-0 pl-3 border-l border-[#CCD3CC] text-right flex flex-col justify-center">
+          <div className="shrink-0 pl-3 border-l border-[#CCD3CC] text-right flex flex-col justify-center" style={staggerStyle(330, 240)}>
             <span className="text-[10px] font-semibold text-[#737B75] uppercase tracking-wider block">
               Average 14.2 days lead-to-won
             </span>
             <span className="text-sm font-bold text-[#087F5B] font-mono whitespace-nowrap">
-              14.2 days
+              <AnimatedNumber value={14.2} delay={345} duration={420} formatter={(v) => `${v.toFixed(1)} days`} />
             </span>
           </div>
         </div>
@@ -550,12 +558,13 @@ export default function Pipeline() {
               style={{ paddingTop: headerHeight }}
               className="inline-flex gap-3.5 min-w-full min-h-full items-stretch pb-6"
             >
-              {STAGES.map(stage => (
+              {STAGES.map((stage, idx) => (
                 <StageColumn
                   key={stage.key}
                   stage={stage}
                   leads={leadsByStage[stage.key]}
                   onCardClick={setSelectedLead}
+                  columnIndex={idx}
                 />
               ))}
             </div>
@@ -618,7 +627,7 @@ export default function Pipeline() {
               No contacts present in {STAGES.find(s => s.key === mobileStage)?.label}
             </div>
           ) : (
-            leadsByStage[mobileStage].map(lead => {
+            leadsByStage[mobileStage].map((lead, idx) => {
               const isCurrent = lead.pipelineStage === mobileStage;
               const otherStages = STAGES.filter(s => s.key !== lead.pipelineStage);
 
@@ -626,6 +635,7 @@ export default function Pipeline() {
                 <div
                   key={`${lead.id}:::${mobileStage}`}
                   onClick={() => setSelectedLead(lead)}
+                  style={rowStaggerStyle(idx, 140, 26, 10, 220)}
                   className="bg-white rounded-xl border-2 border-[#CCD3CC] p-4 shadow-xs space-y-3 cursor-pointer hover:border-[#087F5B] transition-colors"
                 >
                   <div className="flex items-start justify-between">
@@ -679,12 +689,14 @@ export default function Pipeline() {
             <div className="p-4 rounded-xl bg-[#F5F6F4] border border-[#E8ECE8] flex flex-wrap items-center justify-between gap-3">
               <div>
                 <span className="text-xs text-[#737B75] block">Phone & Email</span>
-                <span className="text-sm font-semibold text-[#171C19]">{selectedLead.phone} • {selectedLead.email}</span>
+                <span className="text-sm font-semibold text-[#171C19]">
+                  {[selectedLead.phone, selectedLead.email].filter(Boolean).join(' • ') || 'No contact info'}
+                </span>
               </div>
               <div className="flex items-center gap-2">
                 <StatusBadge status={selectedLead.temperature} />
                 <span className="text-xs font-semibold text-[#075C46] bg-[#EAF5EF] border border-[#087F5B]/20 px-2.5 py-1 rounded-full">
-                  Current: {selectedLead.pipelineStage.replace('_', ' ').toUpperCase()}
+                  Current: {(selectedLead.pipelineStage || 'leads').replace(/_/g, ' ').toUpperCase()}
                 </span>
               </div>
             </div>

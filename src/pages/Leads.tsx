@@ -10,6 +10,8 @@ import {
   ConfirmDialog,
   EmptyState,
 } from '@/components/ui';
+import { SkeletonLines } from '@/components/ui/xevrion-loader-set';
+import { staggerStyle, rowStaggerStyle } from '@/components/AnimatedNumber';
 import {
   Plus,
   Download,
@@ -31,6 +33,11 @@ import {
 import type { Lead, LeadSource, LeadStatus, LeadTemperature } from '@/types';
 import { playSound } from '@/services/audio/AudioManager';
 import { useReactiveNow, filterLeadsByPeriod, getDateRange } from '@/utils/dateFilters';
+import {
+  LEAD_STATUS_OPTIONS,
+  getTimeBasedLeadStatus,
+  normalizeExplicitLeadStatus,
+} from '@/utils/leadStatus';
 
 function relativeTime(dateStr: string): string {
   const diffMs = Date.now() - new Date(dateStr).getTime();
@@ -116,16 +123,20 @@ export default function Leads() {
     { key: 'warm', label: 'Warm', count: periodScopedLeads.filter(l => l.temperature === 'warm').length },
     { key: 'cold', label: 'Cold', count: periodScopedLeads.filter(l => l.temperature === 'cold').length },
     { key: 'new', label: 'New', count: periodScopedLeads.filter(l => l.status === 'new').length },
+    { key: 'regular', label: 'Regular', count: periodScopedLeads.filter(l => l.status === 'regular').length },
   ];
 
   // Filtering
   const filteredLeads = useMemo(() => {
     return periodScopedLeads.filter(lead => {
       // Search
+      const q = (searchQuery || '').trim().toLowerCase();
       const matchesSearch =
-        lead.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        lead.email.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        lead.phone.includes(searchQuery);
+        !q ||
+        (lead.name || '').toLowerCase().includes(q) ||
+        (lead.email || '').toLowerCase().includes(q) ||
+        (lead.phone || '').toLowerCase().includes(q) ||
+        (lead.customerIntent || '').toLowerCase().includes(q);
 
       if (!matchesSearch) return false;
 
@@ -134,6 +145,7 @@ export default function Leads() {
       if (activeTab === 'warm' && lead.temperature !== 'warm') return false;
       if (activeTab === 'cold' && lead.temperature !== 'cold') return false;
       if (activeTab === 'new' && lead.status !== 'new') return false;
+      if (activeTab === 'regular' && lead.status !== 'regular') return false;
 
       // Dropdown filters
       if (sourceFilter !== 'all' && lead.source !== sourceFilter) return false;
@@ -158,17 +170,18 @@ export default function Leads() {
       return;
     }
 
+    const nowIso = new Date().toISOString();
     const createdLead: Lead = {
       id: `lead-${Date.now()}`,
       name: newLead.name,
       email: newLead.email,
       phone: newLead.phone,
       source: newLead.source,
-      status: 'new',
+      status: getTimeBasedLeadStatus(nowIso),
       temperature: newLead.temperature,
       pipelineStage: 'leads',
-      dateReceived: new Date().toISOString(),
-      lastActivity: new Date().toISOString(),
+      dateReceived: nowIso,
+      lastActivity: nowIso,
       customerIntent: newLead.intent || 'General Inquiry',
       aiSummary: 'Manually created lead. Ready for initial contact.',
       aiQualification: 'Newly entered by team member.',
@@ -214,11 +227,12 @@ export default function Leads() {
 
   const handleUpdateStatus = (status: LeadStatus) => {
     if (!selectedLead) return;
-    const updated = { ...selectedLead, status };
+    const resolvedStatus = normalizeExplicitLeadStatus(status, selectedLead.dateReceived);
+    const updated = { ...selectedLead, status: resolvedStatus };
     dispatch({ type: 'UPDATE_LEAD', lead: updated });
     setSelectedLead(updated);
     playSound('leads.saved');
-    setToastMessage(`Status updated to ${status}`);
+    setToastMessage(`Status updated to ${resolvedStatus}`);
   };
 
   const handleExportCSV = () => {
@@ -256,7 +270,7 @@ export default function Leads() {
   return (
     <div className="space-y-6">
       {/* Page Header Actions */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4" style={staggerStyle(0, 260)}>
         <div>
           <h2 className="text-xl font-semibold text-surface-900 tracking-tight">Leads & Customers</h2>
           <p className="text-sm text-surface-500 mt-0.5">
@@ -283,7 +297,10 @@ export default function Leads() {
 
       {/* Active Dashboard Filter Banner */}
       {(sourceParam || statusParam || stageParam || filterParam || periodParam) && (
-        <div className="flex items-center justify-between p-3 px-4 rounded-xl bg-[#EAF5EF] border border-[#087F5B]/20 text-xs text-[#075C46] shadow-xs">
+        <div
+          className="flex items-center justify-between p-3 px-4 rounded-xl bg-[#EAF5EF] border border-[#087F5B]/20 text-xs text-[#075C46] shadow-xs"
+          style={staggerStyle(45, 240)}
+        >
           <div className="flex items-center gap-2">
             <Filter size={14} className="text-[#087F5B]" />
             <span>
@@ -319,7 +336,10 @@ export default function Leads() {
       )}
 
       {/* Tabs and Filters */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white p-3 rounded-2xl border border-surface-200/60 shadow-xs">
+      <div
+        className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white p-3 rounded-2xl border border-surface-200/60 shadow-xs"
+        style={staggerStyle(80, 260)}
+      >
         <TabGroup tabs={tabs} activeTab={activeTab} onChange={setActiveTab} />
 
         <div className="flex flex-wrap items-center gap-2.5">
@@ -358,19 +378,20 @@ export default function Leads() {
             className="input !w-auto text-xs py-2 bg-surface-50"
           >
             <option value="all">All Statuses</option>
-            <option value="new">New</option>
-            <option value="contacted">Contacted</option>
-            <option value="responded">Responded</option>
-            <option value="qualified">Qualified</option>
-            <option value="converted">Converted</option>
-            <option value="lost">Lost</option>
+            {LEAD_STATUS_OPTIONS.map(opt => (
+              <option key={opt.value} value={opt.value}>{opt.label}</option>
+            ))}
           </select>
         </div>
       </div>
 
       {/* Leads Table / Cards */}
-      <div className="card !p-0 overflow-hidden shadow-xs">
-        {filteredLeads.length === 0 ? (
+      <div className="card !p-0 overflow-hidden shadow-xs" style={staggerStyle(145, 270)}>
+        {state.isLoading && filteredLeads.length === 0 ? (
+          <div className="p-6">
+            <SkeletonLines label="Loading leads" lines={4} widths={["w-1/2", "w-full", "w-5/6", "w-2/3"]} />
+          </div>
+        ) : filteredLeads.length === 0 ? (
           <EmptyState
             icon={<Layers size={36} />}
             title="No leads found"
@@ -406,18 +427,21 @@ export default function Leads() {
                 </tr>
               </thead>
               <tbody>
-                {filteredLeads.map(lead => (
+                {filteredLeads.map((lead, idx) => (
                   <tr
                     key={lead.id}
                     onClick={() => setSelectedLead(lead)}
+                    style={rowStaggerStyle(idx, 195, 22, 12, 220)}
                     className="hover:bg-primary-50/20 transition-colors"
                   >
                     <td>
                       <div>
                         <div className="font-semibold text-surface-900 text-sm flex items-center gap-1.5">
-                          {lead.name}
+                          {lead.name || 'Unnamed Lead'}
                         </div>
-                        <div className="text-xs text-surface-400 mt-0.5">{lead.phone} • {lead.email}</div>
+                        <div className="text-xs text-surface-400 mt-0.5">
+                          {[lead.phone, lead.email].filter(Boolean).join(' • ') || 'No contact info'}
+                        </div>
                       </div>
                     </td>
                     <td>
@@ -501,20 +525,32 @@ export default function Leads() {
             {/* Top Quick Bar */}
             <div className="flex flex-wrap items-center justify-between gap-4 p-4 rounded-xl bg-surface-50 border border-surface-200/60">
               <div className="flex flex-wrap items-center gap-4 text-sm text-surface-700">
-                <a
-                  href={`tel:${selectedLead.phone}`}
-                  className="flex items-center gap-1.5 hover:text-primary-600 font-medium"
-                >
-                  <Phone size={14} className="text-primary-500" />
-                  {selectedLead.phone}
-                </a>
-                <a
-                  href={`mailto:${selectedLead.email}`}
-                  className="flex items-center gap-1.5 hover:text-primary-600"
-                >
-                  <Mail size={14} className="text-primary-500" />
-                  {selectedLead.email}
-                </a>
+                {selectedLead.phone ? (
+                  <a
+                    href={`tel:${selectedLead.phone}`}
+                    className="flex items-center gap-1.5 hover:text-primary-600 font-medium"
+                  >
+                    <Phone size={14} className="text-primary-500" />
+                    {selectedLead.phone}
+                  </a>
+                ) : (
+                  <span className="flex items-center gap-1.5 text-surface-400">
+                    <Phone size={14} /> No phone
+                  </span>
+                )}
+                {selectedLead.email ? (
+                  <a
+                    href={`mailto:${selectedLead.email}`}
+                    className="flex items-center gap-1.5 hover:text-primary-600"
+                  >
+                    <Mail size={14} className="text-primary-500" />
+                    {selectedLead.email}
+                  </a>
+                ) : (
+                  <span className="flex items-center gap-1.5 text-surface-400">
+                    <Mail size={14} /> No email
+                  </span>
+                )}
               </div>
               <div className="flex items-center gap-2">
                 <span className="text-xs text-surface-400">Source:</span>
@@ -642,13 +678,9 @@ export default function Leads() {
                       onChange={e => handleUpdateStatus(e.target.value as LeadStatus)}
                       className="input text-xs"
                     >
-                      <option value="new">New</option>
-                      <option value="contacted">Contacted</option>
-                      <option value="responded">Responded</option>
-                      <option value="qualified">Qualified</option>
-                      <option value="unqualified">Unqualified</option>
-                      <option value="converted">Converted</option>
-                      <option value="lost">Lost</option>
+                      {LEAD_STATUS_OPTIONS.map(opt => (
+                        <option key={opt.value} value={opt.value}>{opt.label}</option>
+                      ))}
                     </select>
                   </div>
                 </div>

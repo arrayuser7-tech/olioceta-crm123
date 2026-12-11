@@ -5,6 +5,8 @@ import {
   Modal,
   KPICard,
 } from '@/components/ui';
+import { AnimatedNumber, staggerStyle } from '@/components/AnimatedNumber';
+import { sanitizeProviderText } from '@/utils/providerLabels';
 import {
   Zap,
   CheckCircle2,
@@ -34,7 +36,7 @@ const AUTOMATION_SPECS: Record<string, {
     channel: 'AI Voice Telephony (Outbound)',
     timing: 'Instant (within 5 minutes of submission)',
     target: 'New prospective client inquiries',
-    integration: 'Make.com webhook + Vapi telephony orchestration',
+    integration: 'Workflow automation webhook + Voice provider orchestration',
   },
   'auto-002': {
     trigger: 'Incoming phone call placed to business phone line',
@@ -42,15 +44,15 @@ const AUTOMATION_SPECS: Record<string, {
     channel: 'Telephony & AI Voice Agent (Inbound)',
     timing: 'Real-time (24/7 continuous availability)',
     target: 'All inbound callers & client inquiries',
-    integration: 'Telnyx carrier gateway + Vapi conversational engine',
+    integration: 'Number provider gateway + Voice provider conversational engine',
   },
   'auto-003': {
     trigger: 'Unanswered or missed telephone call to the business',
     action: 'Sends instant WhatsApp message offering immediate callback or booking link',
-    channel: 'WhatsApp Business API',
+    channel: 'Messaging Provider API',
     timing: 'Immediate (within 60 seconds of missed call)',
     target: 'Missed callers with valid mobile numbers',
-    integration: 'Make.com scenario + WhatsApp Cloud API',
+    integration: 'Workflow automation + Messaging provider API',
   },
   'auto-004': {
     trigger: 'Confirmed appointment scheduled in calendar',
@@ -58,7 +60,7 @@ const AUTOMATION_SPECS: Record<string, {
     channel: 'Multi-channel (SMS & WhatsApp)',
     timing: '24 hours and 2 hours prior to scheduled start time',
     target: 'Clients with upcoming scheduled appointments',
-    integration: 'Calendar webhook + Twilio & WhatsApp gateways',
+    integration: 'Calendar webhook + Number & Messaging providers',
   },
   'auto-005': {
     trigger: 'Prospect has not responded within 48 hours of initial touchpoint',
@@ -66,7 +68,7 @@ const AUTOMATION_SPECS: Record<string, {
     channel: 'WhatsApp & SMS',
     timing: '48 hours following first outreach',
     target: 'Unresponsive prospective clients',
-    integration: 'Make.com automated scheduler',
+    integration: 'Workflow automation scheduler',
   },
   'auto-006': {
     trigger: 'Appointment marked as completed in CRM',
@@ -74,7 +76,7 @@ const AUTOMATION_SPECS: Record<string, {
     channel: 'SMS & WhatsApp',
     timing: '2 hours post consultation completion',
     target: 'Satisfied clients with completed appointments',
-    integration: 'Make.com + Google Business Review link',
+    integration: 'Workflow automation + Review link trigger',
   },
 };
 
@@ -99,10 +101,13 @@ export default function Automation() {
       }
     : null;
 
+  const activeCount = state.automations.filter(a => a.status === 'active').length;
+  const overallSuccessRateNum = totalExecs > 0 ? Number(((totalSuccess / totalExecs) * 100).toFixed(1)) : 100;
+
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4" style={staggerStyle(0, 260)}>
         <div>
           <h2 className="text-xl font-semibold text-surface-900 tracking-tight">Automation Health & Monitoring</h2>
           <p className="text-sm text-surface-500 mt-0.5">
@@ -119,34 +124,48 @@ export default function Automation() {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <KPICard
           title="Total Workflow Triggers"
-          value={totalExecs.toLocaleString()}
+          value={<AnimatedNumber value={totalExecs} delay={85} duration={460} />}
           subtitle="Past 30 days across all automations"
           icon={<Zap size={20} />}
+          style={staggerStyle(70, 250)}
         />
         <KPICard
           title="Successful Executions"
-          value={totalSuccess.toLocaleString()}
+          value={<AnimatedNumber value={totalSuccess} delay={135} duration={460} />}
           subtitle="Completed automated actions"
           icon={<CheckCircle2 size={20} />}
           className="border-success-200 bg-success-50/20"
+          style={staggerStyle(120, 250)}
         />
         <KPICard
           title="System Reliability"
-          value={`${overallSuccessRate}%`}
+          value={
+            <AnimatedNumber
+              value={overallSuccessRateNum}
+              delay={185}
+              duration={440}
+              formatter={(v) => `${v.toFixed(1)}%`}
+            />
+          }
           subtitle="Uptime and delivery accuracy"
           icon={<ShieldCheck size={20} />}
           className="border-primary-200 bg-primary-50/20"
+          style={staggerStyle(170, 250)}
         />
         <KPICard
           title="Active Automations"
-          value={state.automations.filter(a => a.status === 'active').length}
+          value={<AnimatedNumber value={activeCount} delay={235} duration={400} />}
           subtitle="Monitored 24/7 in real-time"
           icon={<Activity size={20} />}
+          style={staggerStyle(220, 250)}
         />
       </div>
 
       {/* Notice Banner: Monitoring Only */}
-      <div className="p-4 rounded-2xl bg-primary-50/60 border border-primary-100 flex items-start gap-3">
+      <div
+        className="p-4 rounded-2xl bg-primary-50/60 border border-primary-100 flex items-start gap-3"
+        style={staggerStyle(265, 250)}
+      >
         <Info size={18} className="text-primary-600 flex-shrink-0 mt-0.5" />
         <div className="text-xs text-primary-900 leading-relaxed">
           <strong>Read-Only Operational View:</strong> Workflows run securely on dedicated managed cloud infrastructure. To prevent accidental disruption to automated lead responses or telephony routing, workflows and AI prompt parameters are managed by your technical operations team.
@@ -155,7 +174,7 @@ export default function Automation() {
 
       {/* Automations Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {state.automations.map(auto => {
+        {state.automations.map((auto, idx) => {
           const successPct = auto.totalExecutions > 0
             ? Math.round((auto.successfulExecutions / auto.totalExecutions) * 100)
             : 100;
@@ -164,13 +183,14 @@ export default function Automation() {
             <div
               key={auto.id}
               onClick={() => setSelectedAutomation(auto)}
+              style={staggerStyle(300 + idx * 50, 250)}
               className="card hover:border-primary-300 transition-all cursor-pointer shadow-xs space-y-4"
             >
               <div className="flex items-start justify-between">
                 <div>
-                  <h4 className="text-sm font-semibold text-surface-900">{auto.name}</h4>
+                  <h4 className="text-sm font-semibold text-surface-900">{sanitizeProviderText(auto.name)}</h4>
                   <p className="text-xs text-surface-500 mt-1 line-clamp-2 leading-relaxed">
-                    {auto.description}
+                    {sanitizeProviderText(auto.description)}
                   </p>
                 </div>
                 <StatusBadge status={auto.status} />
@@ -180,11 +200,15 @@ export default function Automation() {
               <div className="p-3 rounded-xl bg-surface-50 border border-surface-100 grid grid-cols-2 gap-2 text-center">
                 <div>
                   <span className="text-[10px] text-surface-400 block uppercase font-medium">Total Triggers</span>
-                  <span className="text-xs font-bold text-surface-800">{auto.totalExecutions}</span>
+                  <span className="text-xs font-bold text-surface-800 font-mono">
+                    <AnimatedNumber value={auto.totalExecutions} delay={320 + idx * 50} duration={420} />
+                  </span>
                 </div>
                 <div>
                   <span className="text-[10px] text-surface-400 block uppercase font-medium">Successful</span>
-                  <span className="text-xs font-bold text-success-600">{auto.successfulExecutions}</span>
+                  <span className="text-xs font-bold text-success-600 font-mono">
+                    <AnimatedNumber value={auto.successfulExecutions} delay={320 + idx * 50} duration={420} />
+                  </span>
                 </div>
               </div>
 
@@ -218,7 +242,7 @@ export default function Automation() {
         <Modal
           open={!!selectedAutomation}
           onClose={() => setSelectedAutomation(null)}
-          title={`Automation: ${selectedAutomation.name}`}
+          title={`Automation: ${sanitizeProviderText(selectedAutomation.name)}`}
           size="lg"
         >
           <div className="space-y-5">
@@ -236,7 +260,7 @@ export default function Automation() {
             {/* Description */}
             <div className="text-xs text-surface-700 leading-relaxed p-3.5 bg-primary-50/40 border border-primary-100 rounded-xl">
               <span className="font-semibold text-primary-900 block mb-0.5">Workflow Purpose</span>
-              {selectedAutomation.description}
+              {sanitizeProviderText(selectedAutomation.description)}
             </div>
 
             {/* Technical & Operational Specifications */}

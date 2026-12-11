@@ -5,10 +5,11 @@ import { config } from './config';
 import {
   DEFAULT_BUSINESS_LOGO_URL,
   normalizeCostCategory,
-  type Lead, type Appointment, type Deal, type Call, type Conversation, type Message,
+  type Lead, type LeadStatus, type Appointment, type Deal, type Call, type Conversation, type Message,
   type Campaign, type Automation, type CostEntry, type BusinessSettings, type ActivityEvent,
   type OutboxEvent, type OutboxStatus,
 } from '../src/types';
+import { resolveLeadStatus } from '../src/utils/leadStatus';
 
 export interface ApiKeyRecord {
   id: string;
@@ -600,24 +601,24 @@ export const db = {
       if (!error && data) {
         return data.map(r => ({
           id: r.id,
-          name: r.name,
-          email: r.email,
-          phone: r.phone,
-          source: r.source,
-          status: r.status,
-          temperature: r.temperature,
-          pipelineStage: r.pipeline_stage,
-          stageHistory: r.stage_history || [r.pipeline_stage],
-          dateReceived: r.date_received,
-          lastActivity: r.last_activity,
-          nextAction: r.next_action,
-          aiSummary: r.ai_summary,
-          aiQualification: r.ai_qualification,
-          customerIntent: r.customer_intent,
-          urgency: r.urgency,
+          name: r.name || 'Unnamed Lead',
+          email: r.email || '',
+          phone: r.phone || '',
+          source: r.source || 'manual',
+          status: r.status || 'new',
+          temperature: r.temperature || 'warm',
+          pipelineStage: r.pipeline_stage || 'leads',
+          stageHistory: r.stage_history || [r.pipeline_stage || 'leads'],
+          dateReceived: r.date_received || r.created_at || new Date().toISOString(),
+          lastActivity: r.last_activity || r.date_received || new Date().toISOString(),
+          nextAction: r.next_action || undefined,
+          aiSummary: r.ai_summary || '',
+          aiQualification: r.ai_qualification || undefined,
+          customerIntent: r.customer_intent || undefined,
+          urgency: r.urgency || undefined,
           notes: r.notes || [],
-          firstTouchSource: r.first_touch_source || r.source,
-          lastTouchSource: r.last_touch_source || r.source,
+          firstTouchSource: r.first_touch_source || r.source || 'manual',
+          lastTouchSource: r.last_touch_source || r.source || 'manual',
           isDeleted: r.is_deleted,
           deletedAt: r.deleted_at,
         }));
@@ -638,6 +639,60 @@ export const db = {
     return this.saveLeadWithOutbox(merged);
   },
 
+  async syncLeadStatusOnly(leadId: string, status: LeadStatus): Promise<void> {
+    if (supabase) {
+      const { error } = await supabase.from('leads').update({ status }).eq('id', leadId);
+      if (error && config.nodeEnv === 'production') throw error;
+    }
+    const localLead = localStore.leads.find(l => l.id === leadId);
+    if (localLead) {
+      localLead.status = status;
+    }
+  },
+
+  async syncLeadLifecycleStatus(
+    leadId: string,
+    options?: { forceFromEntities?: boolean },
+  ): Promise<Lead | null> {
+    const [leads, appointments, deals] = await Promise.all([
+      this.getLeads(true),
+      this.getAppointments(false),
+      this.getDeals(false),
+    ]);
+    const existing = leads.find(l => l.id === leadId);
+    if (!existing || existing.isDeleted) return null;
+
+    const nextStatus = resolveLeadStatus(existing, appointments, deals, options);
+    if (existing.status !== nextStatus) {
+      await this.syncLeadStatusOnly(leadId, nextStatus);
+      existing.status = nextStatus;
+    }
+    return existing;
+  },
+
+  async syncAllLeadLifecycleStatuses(includeDeleted = false): Promise<Lead[]> {
+    const [leads, appointments, deals] = await Promise.all([
+      this.getLeads(includeDeleted),
+      this.getAppointments(false),
+      this.getDeals(false),
+    ]);
+
+    const updates: Promise<void>[] = [];
+    for (const lead of leads) {
+      if (lead.isDeleted) continue;
+      const nextStatus = resolveLeadStatus(lead, appointments, deals);
+      if (lead.status !== nextStatus) {
+        lead.status = nextStatus;
+        updates.push(this.syncLeadStatusOnly(lead.id, nextStatus));
+      }
+    }
+
+    if (updates.length > 0) {
+      await Promise.all(updates);
+    }
+    return leads;
+  },
+
   async deleteLead(leadId: string): Promise<boolean> {
     return this.softDeleteWithOutbox('leads', leadId);
   },
@@ -652,22 +707,22 @@ export const db = {
       if (!error && data) {
         return data.map(r => ({
           id: r.id,
-          leadId: r.lead_id,
-          customerName: r.customer_name,
-          customerPhone: r.customer_phone,
-          customerEmail: r.customer_email,
-          type: r.type,
-          date: r.date,
-          time: r.time,
-          duration: r.duration,
-          assignedTo: r.assigned_to,
-          assignedTechnician: r.assigned_technician,
-          location: r.location,
-          address: r.address || r.location,
-          status: r.status,
+          leadId: r.lead_id || '',
+          customerName: r.customer_name || 'Client',
+          customerPhone: r.customer_phone || '',
+          customerEmail: r.customer_email || '',
+          type: r.type || 'Consultation',
+          date: r.date || '',
+          time: r.time || '',
+          duration: Number(r.duration) || 30,
+          assignedTo: r.assigned_to || undefined,
+          assignedTechnician: r.assigned_technician || undefined,
+          location: r.location || '',
+          address: r.address || r.location || '',
+          status: r.status || 'upcoming',
           notes: r.notes || '',
-          outcome: r.outcome,
-          dealId: r.deal_id,
+          outcome: r.outcome || undefined,
+          dealId: r.deal_id || undefined,
           reminders: r.reminders || [],
           isDeleted: r.is_deleted,
           deletedAt: r.deleted_at,
@@ -703,17 +758,17 @@ export const db = {
       if (!error && data) {
         return data.map(r => ({
           id: r.id,
-          leadId: r.lead_id,
-          appointmentId: r.appointment_id,
-          customerName: r.customer_name,
-          contractValue: Number(r.contract_value),
+          leadId: r.lead_id || '',
+          appointmentId: r.appointment_id || undefined,
+          customerName: r.customer_name || 'Client',
+          contractValue: Number(r.contract_value) || 0,
           potentialValue: Number(r.potential_value || 0),
-          status: r.status,
-          lossReason: r.loss_reason,
-          aiSummary: r.ai_summary,
-          createdDate: r.created_date,
-          closedDate: r.closed_date,
-          followUpDate: r.follow_up_date,
+          status: r.status || 'pending',
+          lossReason: r.loss_reason || undefined,
+          aiSummary: r.ai_summary || '',
+          createdDate: r.created_date || '',
+          closedDate: r.closed_date || undefined,
+          followUpDate: r.follow_up_date || undefined,
           isDeleted: r.is_deleted,
           deletedAt: r.deleted_at,
         }));
@@ -746,26 +801,26 @@ export const db = {
       if (!error && data) {
         return data.map(r => ({
           id: r.id,
-          leadId: r.lead_id,
-          customerName: r.customer_name,
-          direction: r.direction,
-          aiAgent: r.ai_agent,
-          phoneNumber: r.phone_number,
+          leadId: r.lead_id || '',
+          customerName: r.customer_name || 'Caller',
+          direction: r.direction || 'inbound',
+          aiAgent: r.ai_agent || 'AI Voice Agent',
+          phoneNumber: r.phone_number || '',
           provider: r.provider || 'vapi',
-          externalCallId: r.external_call_id,
+          externalCallId: r.external_call_id || undefined,
           callStatus: r.call_status || 'completed',
-          date: r.date,
-          duration: r.duration,
-          cost: Number(r.cost),
-          outcome: r.outcome,
-          transcript: r.transcript,
-          aiSummary: r.ai_summary,
-          customerIntent: r.customer_intent,
+          date: r.date || new Date().toISOString(),
+          duration: Number(r.duration) || 0,
+          cost: Number(r.cost) || 0,
+          outcome: r.outcome || 'answered',
+          transcript: r.transcript || '',
+          aiSummary: r.ai_summary || '',
+          customerIntent: r.customer_intent || '',
           questionsAndObjections: r.questions_and_objections || [],
-          nextAction: r.next_action,
-          linkedAppointmentId: r.linked_appointment_id,
-          linkedDealId: r.linked_deal_id,
-          recordingUrl: r.recording_url,
+          nextAction: r.next_action || '',
+          linkedAppointmentId: r.linked_appointment_id || undefined,
+          linkedDealId: r.linked_deal_id || undefined,
+          recordingUrl: r.recording_url || undefined,
         }));
       }
     }
@@ -784,26 +839,26 @@ export const db = {
       if (!error && data) {
         return {
           id: data.id,
-          leadId: data.lead_id,
-          customerName: data.customer_name,
-          direction: data.direction,
-          aiAgent: data.ai_agent,
-          phoneNumber: data.phone_number,
+          leadId: data.lead_id || '',
+          customerName: data.customer_name || 'Caller',
+          direction: data.direction || 'inbound',
+          aiAgent: data.ai_agent || 'AI Voice Agent',
+          phoneNumber: data.phone_number || '',
           provider: data.provider || 'vapi',
-          externalCallId: data.external_call_id,
+          externalCallId: data.external_call_id || undefined,
           callStatus: data.call_status || 'completed',
-          date: data.date,
-          duration: data.duration,
-          cost: Number(data.cost),
-          outcome: data.outcome,
-          transcript: data.transcript,
-          aiSummary: data.ai_summary,
-          customerIntent: data.customer_intent,
+          date: data.date || new Date().toISOString(),
+          duration: Number(data.duration) || 0,
+          cost: Number(data.cost) || 0,
+          outcome: data.outcome || 'answered',
+          transcript: data.transcript || '',
+          aiSummary: data.ai_summary || '',
+          customerIntent: data.customer_intent || '',
           questionsAndObjections: data.questions_and_objections || [],
-          nextAction: data.next_action,
-          linkedAppointmentId: data.linked_appointment_id,
-          linkedDealId: data.linked_deal_id,
-          recordingUrl: data.recording_url,
+          nextAction: data.next_action || '',
+          linkedAppointmentId: data.linked_appointment_id || undefined,
+          linkedDealId: data.linked_deal_id || undefined,
+          recordingUrl: data.recording_url || undefined,
         };
       }
     }
@@ -1077,13 +1132,13 @@ export const db = {
             .filter(cust => cust.campaign_id === c.id)
             .map(cust => ({
               id: cust.id,
-              name: cust.name,
-              phone: cust.phone,
-              email: cust.email,
-              status: cust.status,
-              lastContact: cust.last_contact,
-              outcome: cust.outcome,
-              notes: cust.notes,
+              name: cust.name || 'Customer',
+              phone: cust.phone || '',
+              email: cust.email || '',
+              status: cust.status || 'pending',
+              lastContact: cust.last_contact || '',
+              outcome: cust.outcome || '',
+              notes: cust.notes || '',
               ...(cust.custom_data || {}),
             })),
         }));
@@ -1100,11 +1155,11 @@ export const db = {
         return data.map(r => ({
           id: r.id,
           category: normalizeCostCategory(r.category),
-          provider: r.provider,
-          amount: Number(r.amount),
+          provider: r.provider || 'System Provider',
+          amount: Number(r.amount) || 0,
           currency: r.currency || 'USD',
-          date: r.date,
-          description: r.description,
+          date: r.date || '',
+          description: r.description || '',
           usageQuantity: r.usage_quantity !== null && r.usage_quantity !== undefined ? Number(r.usage_quantity) : undefined,
           usageUnit: r.usage_unit || undefined,
           modelName: r.model_name || undefined,

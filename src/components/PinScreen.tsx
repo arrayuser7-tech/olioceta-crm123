@@ -9,6 +9,7 @@ import {
 } from '../utils/soundEffects';
 import { api } from '../api/client';
 import { playSound } from '@/services/audio/AudioManager';
+import { PulseDots } from '@/components/ui/xevrion-loader-set';
 
 export default function PinScreen() {
   const { state, loginWithBackend } = useCRM();
@@ -443,7 +444,12 @@ export default function PinScreen() {
             })}
           </div>
 
-          {isLocked ? (
+          {isSubmitting ? (
+            <div className="mb-4 flex items-center justify-center gap-2.5 text-xs font-medium text-[#087F5B]">
+              <PulseDots label="Verifying PIN" doneLabel="PIN verified" className="text-[#087F5B]" />
+              <span>Verifying access...</span>
+            </div>
+          ) : isLocked ? (
             <div
               role="alert"
               className="mb-4 rounded-xl border border-danger-500/30 bg-danger-50 px-3.5 py-2.5 text-xs font-medium text-danger-600"

@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { Toast } from '@/components/ui';
+import { AnimatedNumber, staggerStyle } from '@/components/AnimatedNumber';
 import {
   TimePeriod,
   useReactiveNow,
@@ -126,7 +127,7 @@ export default function Analytics() {
   const funnelData = useMemo(() => {
     const leadCount = periodLeads.length;
     const engagedCount = periodLeads.filter(l =>
-      l.status !== 'new' || l.pipelineStage !== 'leads' || (l.stageHistory && l.stageHistory.length > 1)
+      !['new', 'regular'].includes(l.status) || l.pipelineStage !== 'leads' || (l.stageHistory && l.stageHistory.length > 1)
     ).length;
     const apptCount = periodAppointments.length;
     const closedCount = periodDeals.filter(d => d.status === 'won').length;
@@ -160,6 +161,7 @@ export default function Analytics() {
       l => l.pipelineStage === 'deal_won' || (l.stageHistory && l.stageHistory.includes('deal_won')) || wonDealsByLeadId.has(l.id)
     );
     let salesVelocity = '0.0 days';
+    let salesVelocityDays = 0;
     if (velocityLeads.length > 0) {
       const durations: number[] = [];
       velocityLeads.forEach(l => {
@@ -173,6 +175,7 @@ export default function Analytics() {
       });
       if (durations.length > 0) {
         const avgDays = durations.reduce((sum, d) => sum + d, 0) / durations.length;
+        salesVelocityDays = Number(avgDays.toFixed(1));
         salesVelocity = `${avgDays.toFixed(1)} days`;
       }
     }
@@ -215,10 +218,10 @@ export default function Analytics() {
 
     return {
       responseMetrics: [
-        { label: 'Avg AI First Response', value: '1 min', desc: 'From ad click or call trigger' },
-        { label: 'Sales Velocity (Lead → Won)', value: salesVelocity, desc: 'Average conversion speed' },
-        { label: 'Lead to Appointment Rate', value: `${leadToApptPct}%`, desc: `${leadsBookedIds.size} of ${activeLeads.length} leads booked` },
-        { label: 'Appointment to Won', value: `${apptToWonPct}%`, desc: `${wonFromApptCount} of ${apptDenominator} appointments won` },
+        { label: 'Avg AI First Response', value: '1 min', numeric: 1, unit: 'min', decimals: 0, desc: 'From ad click or call trigger' },
+        { label: 'Sales Velocity (Lead → Won)', value: salesVelocity, numeric: salesVelocityDays, unit: 'days', decimals: 1, desc: 'Average conversion speed' },
+        { label: 'Lead to Appointment Rate', value: `${leadToApptPct}%`, numeric: leadToApptPct, unit: '%', decimals: 0, desc: `${leadsBookedIds.size} of ${activeLeads.length} leads booked` },
+        { label: 'Appointment to Won', value: `${apptToWonPct}%`, numeric: apptToWonPct, unit: '%', decimals: 0, desc: `${wonFromApptCount} of ${apptDenominator} appointments won` },
       ],
       conversionRatesChartData: [
         {
@@ -340,7 +343,7 @@ export default function Analytics() {
   return (
     <div className="space-y-6">
       {/* Header & Controls */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4" style={staggerStyle(0, 260)}>
         <div>
           <h2 className="text-xl font-semibold text-surface-900 tracking-tight">Analytics & Business Intelligence</h2>
           <p className="text-sm text-surface-500 mt-0.5">
@@ -387,31 +390,64 @@ export default function Analytics() {
       </div>
 
       {/* Date Range Badge & Overview Summary */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 px-4 rounded-xl bg-white border border-surface-200/70 text-xs text-surface-600 shadow-xs">
+      <div
+        className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 px-4 rounded-xl bg-white border border-surface-200/70 text-xs text-surface-600 shadow-xs"
+        style={staggerStyle(65, 250)}
+      >
         <div className="flex items-center gap-2">
           <Calendar size={14} className="text-[#087F5B]" />
           <span>Active Reporting Window: <strong className="text-surface-900">{activeDateRange.label}</strong></span>
         </div>
         <div className="flex flex-wrap items-center gap-4 sm:gap-6 font-mono text-xs">
-          <span>Revenue Generated: <strong className="text-surface-900 font-semibold">{fmt(totalRevenue)}</strong></span>
-          <span>Pipeline Potential: <strong className="text-surface-900 font-semibold">{fmt(pendingPipeline)}</strong></span>
-          <span>Total Expenses: <strong className="text-surface-900 font-semibold">{fmt(totalExpenses)}</strong></span>
+          <span>
+            Revenue Generated:{' '}
+            <strong className="text-surface-900 font-semibold">
+              <AnimatedNumber value={totalRevenue} delay={85} duration={460} formatter={fmt} />
+            </strong>
+          </span>
+          <span>
+            Pipeline Potential:{' '}
+            <strong className="text-surface-900 font-semibold">
+              <AnimatedNumber value={pendingPipeline} delay={110} duration={460} formatter={fmt} />
+            </strong>
+          </span>
+          <span>
+            Total Expenses:{' '}
+            <strong className="text-surface-900 font-semibold">
+              <AnimatedNumber value={totalExpenses} delay={135} duration={460} formatter={fmt} />
+            </strong>
+          </span>
         </div>
       </div>
 
       {/* Speed & Velocity Highlights */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {responseMetrics.map((m, i) => (
-          <div key={i} className="card p-4 space-y-1 shadow-xs border border-surface-200/70 bg-white">
+          <div
+            key={i}
+            style={staggerStyle(110 + i * 45, 250)}
+            className="card p-4 space-y-1 shadow-xs border border-surface-200/70 bg-white"
+          >
             <span className="text-xs text-surface-500 font-medium block">{m.label}</span>
-            <span className="text-2xl font-bold text-surface-900 tracking-tight font-mono">{m.value}</span>
+            <span className="text-2xl font-bold text-surface-900 tracking-tight font-mono block">
+              <AnimatedNumber
+                value={m.numeric}
+                delay={125 + i * 45}
+                duration={440}
+                formatter={(v) =>
+                  m.unit === '%'
+                    ? `${Math.round(v)}%`
+                    : `${v.toFixed(m.decimals)} ${m.unit}`
+                }
+              />
+            </span>
             <span className="text-[11px] text-surface-400 block">{m.desc}</span>
           </div>
         ))}
       </div>
 
       {/* Lead-to-Appointment & Appointment-to-Won Conversion Rates Chart */}
-      <div className="card space-y-4 shadow-xs border border-surface-200/70 bg-white">
+      <div className="card space-y-4 shadow-xs border border-surface-200/70 bg-white" style={staggerStyle(275, 260)}>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-surface-100">
           <div>
             <h3 className="text-base font-semibold text-surface-900">
@@ -460,7 +496,7 @@ export default function Analytics() {
       </div>
 
       {/* Revenue Realization Chart */}
-      <div className="card space-y-4 shadow-xs border border-surface-200/70 bg-white">
+      <div className="card space-y-4 shadow-xs border border-surface-200/70 bg-white" style={staggerStyle(335, 260)}>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-surface-100">
           <div>
             <h3 className="text-base font-semibold text-surface-900">
@@ -494,7 +530,7 @@ export default function Analytics() {
                   fontSize: '12px',
                 }}
               />
-              <Bar dataKey="contractValue" name="Revenue Generated" fill="#087F5B" radius={[4, 4, 0, 0]} />
+              <Bar dataKey="contractValue" name="Revenue Generated" fill="#087F5B" radius={[4, 4, 0, 0]} animationDuration={460} />
             </BarChart>
           </ResponsiveContainer>
         </div>
@@ -503,7 +539,7 @@ export default function Analytics() {
       {/* Two Column Grid: Funnel & Lead Attribution */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Full Funnel Drop-off */}
-        <div className="card space-y-4 shadow-xs border border-surface-200/70 bg-white">
+        <div className="card space-y-4 shadow-xs border border-surface-200/70 bg-white" style={staggerStyle(395, 260)}>
           <div className="flex items-center justify-between pb-3 border-b border-surface-100">
             <div>
               <h3 className="text-base font-semibold text-surface-900">Lead Conversion Funnel</h3>
@@ -539,7 +575,7 @@ export default function Analytics() {
         </div>
 
         {/* Marketing Channel Attribution */}
-        <div className="card space-y-4 shadow-xs border border-surface-200/70 bg-white">
+        <div className="card space-y-4 shadow-xs border border-surface-200/70 bg-white" style={staggerStyle(445, 260)}>
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-surface-100">
             <div>
               <h3 className="text-base font-semibold text-surface-900">Acquisition Attribution</h3>
@@ -606,31 +642,46 @@ export default function Analytics() {
       </div>
 
       {/* Cost Efficiency Analysis */}
-      <div className="card space-y-4 shadow-xs border border-surface-200/70 bg-white">
+      <div className="card space-y-4 shadow-xs border border-surface-200/70 bg-white" style={staggerStyle(495, 260)}>
         <h3 className="text-base font-semibold text-surface-900">Customer Acquisition Cost (CAC) Efficiency</h3>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div className="p-4 rounded-xl bg-surface-50/80 border border-surface-200/70">
+          <div className="p-4 rounded-xl bg-surface-50/80 border border-surface-200/70" style={staggerStyle(520, 230)}>
             <span className="text-xs text-surface-500 block mb-1">Blended Cost per Lead</span>
             <span className="text-2xl font-bold text-surface-900 font-mono">
-              ${(totalExpenses / (periodLeads.length || 1)).toFixed(2)}
+              <AnimatedNumber
+                value={totalExpenses / (periodLeads.length || 1)}
+                delay={535}
+                duration={440}
+                formatter={(v) => `$${v.toFixed(2)}`}
+              />
             </span>
             <span className="text-[11px] text-surface-500 block mt-1">
               {periodLeads.length} leads in period
             </span>
           </div>
-          <div className="p-4 rounded-xl bg-surface-50/80 border border-surface-200/70">
+          <div className="p-4 rounded-xl bg-surface-50/80 border border-surface-200/70" style={staggerStyle(560, 230)}>
             <span className="text-xs text-surface-500 block mb-1">Cost per Booked Appointment</span>
             <span className="text-2xl font-bold text-surface-900 font-mono">
-              ${(totalExpenses / (periodAppointments.length || 1)).toFixed(2)}
+              <AnimatedNumber
+                value={totalExpenses / (periodAppointments.length || 1)}
+                delay={575}
+                duration={440}
+                formatter={(v) => `$${v.toFixed(2)}`}
+              />
             </span>
             <span className="text-[11px] text-surface-500 block mt-1">
               {periodAppointments.length} appointments in period
             </span>
           </div>
-          <div className="p-4 rounded-xl bg-surface-50/80 border border-surface-200/70">
+          <div className="p-4 rounded-xl bg-surface-50/80 border border-surface-200/70" style={staggerStyle(600, 230)}>
             <span className="text-xs text-surface-500 block mb-1">Cost per Closed-Won Deal</span>
             <span className="text-2xl font-bold text-[#087F5B] font-mono">
-              ${(totalExpenses / (wonDealsCount || 1)).toFixed(2)}
+              <AnimatedNumber
+                value={totalExpenses / (wonDealsCount || 1)}
+                delay={615}
+                duration={440}
+                formatter={(v) => `$${v.toFixed(2)}`}
+              />
             </span>
             <span className="text-[11px] text-surface-500 block mt-1">
               On {fmt(totalRevenue)} generated revenue

@@ -5,17 +5,18 @@ import {
   XAxis, YAxis, Tooltip, CartesianGrid, ResponsiveContainer, LabelList,
 } from 'recharts';
 import {
-  DollarSign, Users, Calendar, Trophy, TrendingUp, CreditCard,
-  Phone, MessageSquare, CheckCircle2, PhoneMissed, AlertTriangle,
-  Clock, Flame, Snowflake, Sun, ChevronDown, Sparkles, ArrowUpRight,
-  ShieldCheck, RefreshCw, ChevronRight, Mail, Tag, MapPin, Check, XCircle,
+  Users, Calendar, Phone, CheckCircle2, Clock, Flame, Snowflake, Sun,
+  ChevronDown, Sparkles, ArrowUpRight, ChevronRight, Mail, Tag, MapPin,
+  Check, XCircle,
 } from 'lucide-react';
 import { Modal, StatusBadge } from '@/components/ui';
+import { SkeletonLines } from '@/components/ui/xevrion-loader-set';
+import { AnimatedNumber, staggerStyle, rowStaggerStyle } from '@/components/AnimatedNumber';
 import type { Lead, Appointment, LeadTemperature, AppointmentStatus } from '@/types';
 import { useCRM } from '@/context/CRMContext';
 import {
   getTotalWonRevenue, getWonDeals, getPendingPipelineValue,
-  getConversionRate, getRevenueChartData, getContactedLeads, getFollowUpLeads,
+  getConversionRate, getRevenueChartData,
 } from '@/utils/crmCalculations';
 import {
   useReactiveNow,
@@ -182,6 +183,15 @@ export default function Overview() {
 
   const playEntrance = state.playDashboardEntrance;
   const [chartsReady, setChartsReady] = useState(() => !state.playDashboardEntrance);
+  const [isDesktopViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
+  );
+
+  const countDelay = {
+    rev1: playEntrance ? (isDesktopViewport ? 2320 : 700) : 110,
+    rev2: playEntrance ? (isDesktopViewport ? 2395 : 770) : 160,
+    metricBase: playEntrance ? (isDesktopViewport ? 2480 : 860) : 200,
+  };
 
   useEffect(() => {
     if (chartsReady) return;
@@ -245,23 +255,6 @@ export default function Overview() {
   const totalExpenses = useMemo(() => periodCosts.reduce((sum, c) => sum + (c.amount || 0), 0), [periodCosts]);
   const conversionRate = useMemo(() => getConversionRate(wonDeals.length, periodLeads.length), [wonDeals.length, periodLeads.length]);
 
-  const callsHandledCount = state.calls.length;
-  const contactedCount = useMemo(() => getContactedLeads(periodLeads), [periodLeads]);
-  const followUpCount = useMemo(() => getFollowUpLeads(periodLeads), [periodLeads]);
-  const missedRecoveredCount = useMemo(() => {
-    const missedOutcomes = new Set(['no_answer', 'voicemail', 'busy']);
-    const missedLeadIds = new Set(
-      state.calls.filter(c => missedOutcomes.has(c.outcome)).map(c => c.leadId)
-    );
-    if (missedLeadIds.size === 0) return 0;
-    return periodLeads.filter(l => missedLeadIds.has(l.id) && l.pipelineStage !== 'leads').length;
-  }, [state.calls, periodLeads]);
-  const exceptionsCount = useMemo(() => {
-    const autoFails = state.automations.reduce((sum, a) => sum + (a.failedExecutions || 0), 0);
-    const callFails = state.calls.filter(c => c.outcome === 'failed').length;
-    return autoFails + callFails;
-  }, [state.automations, state.calls]);
-
   const revenueData = useMemo(() => getRevenueChartData(state.deals, dateRange, now), [state.deals, dateRange, now]);
   const costsData = useMemo(() => getFilteredCostsData(dateRange, state.costs, now), [dateRange, state.costs, now]);
 
@@ -300,11 +293,11 @@ export default function Overview() {
   const funnelData = useMemo(() => {
     const totalLeads = periodLeads.length;
     const contactedLeads = periodLeads.filter(l =>
-      l.pipelineStage !== 'leads' || l.status !== 'new' || (l.stageHistory && l.stageHistory.length > 1)
+      l.pipelineStage !== 'leads' || !['new', 'regular'].includes(l.status) || (l.stageHistory && l.stageHistory.length > 1)
     ).length;
 
     const respondedLeads = periodLeads.filter(l =>
-      ['responded', 'qualified', 'converted'].includes(l.status) ||
+      ['booked', 'dealed', 'won'].includes(l.status) ||
       ['responded', 'follow_up', 'meeting_booked', 'deal_won'].includes(l.pipelineStage) ||
       (l.stageHistory && l.stageHistory.some(s => ['responded', 'meeting_booked', 'deal_won'].includes(s)))
     ).length;
@@ -386,14 +379,14 @@ export default function Overview() {
         style={
           playEntrance
             ? { animation: 'dash-fade-in 260ms ease-out var(--dash-header-delay) both' }
-            : undefined
+            : staggerStyle(0, 240)
         }
       >
         <div
           style={
             playEntrance
               ? { animation: 'dash-card-enter 280ms cubic-bezier(0.22, 1, 0.36, 1) var(--dash-header-delay) both' }
-              : undefined
+              : staggerStyle(0, 260)
           }
         >
           <h2 className="text-xl font-semibold text-[#171C19] tracking-[-0.02em]">
@@ -410,7 +403,7 @@ export default function Overview() {
           style={
             playEntrance
               ? { animation: 'dash-card-enter 260ms cubic-bezier(0.22, 1, 0.36, 1) var(--dash-header-sub-delay) both' }
-              : undefined
+              : staggerStyle(55, 250)
           }
         >
           <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#EAF5EF] border border-[#087F5B]/20 text-[11px] font-medium text-[#075C46]">
@@ -448,7 +441,7 @@ export default function Overview() {
           style={
             playEntrance
               ? { animation: 'dash-card-enter 280ms cubic-bezier(0.22, 1, 0.36, 1) var(--dash-rev1-delay) both' }
-              : undefined
+              : staggerStyle(100, 270)
           }
           className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-[0_1px_3px_rgba(23,28,25,0.03)] hover:border-[#087F5B] hover:shadow-md transition-all cursor-pointer group"
           title="Click to view all closed-won deals"
@@ -465,7 +458,7 @@ export default function Overview() {
 
           <div className="flex items-baseline gap-3 my-1">
             <span className="text-3xl sm:text-4xl font-semibold text-[#171C19] tracking-tight font-mono">
-              {fmt(totalWonRevenue)}
+              <AnimatedNumber value={totalWonRevenue} delay={countDelay.rev1} duration={500} formatter={fmt} />
             </span>
             <span className="text-xs font-medium text-[#16865D] flex items-center gap-0.5">
               <Check size={14} /> Finalized Value
@@ -486,7 +479,7 @@ export default function Overview() {
           style={
             playEntrance
               ? { animation: 'dash-card-enter 280ms cubic-bezier(0.22, 1, 0.36, 1) var(--dash-rev2-delay) both' }
-              : undefined
+              : staggerStyle(145, 270)
           }
           className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-[0_1px_3px_rgba(23,28,25,0.03)] hover:border-[#B7791F] hover:shadow-md transition-all relative overflow-hidden cursor-pointer group"
           title="Click to view pending pipeline deals"
@@ -505,7 +498,7 @@ export default function Overview() {
 
           <div className="flex items-baseline gap-3 my-1">
             <span className="text-3xl sm:text-4xl font-semibold text-[#171C19] tracking-tight font-mono">
-              {fmt(pendingPipeline)}
+              <AnimatedNumber value={pendingPipeline} delay={countDelay.rev2} duration={500} formatter={fmt} />
             </span>
             <span className="text-xs text-[#737B75]">
               Active opportunities
@@ -526,7 +519,7 @@ export default function Overview() {
           style={
             playEntrance
               ? { animation: 'dash-card-enter 250ms cubic-bezier(0.22, 1, 0.36, 1) var(--dash-metric-base) both' }
-              : undefined
+              : staggerStyle(185, 250)
           }
           className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-[0_1px_2px_rgba(23,28,25,0.02)] hover:border-[#087F5B] hover:shadow-xs transition-all cursor-pointer group"
           title="Click to view all leads"
@@ -539,7 +532,7 @@ export default function Overview() {
           </div>
           <div className="flex items-baseline justify-between">
             <span className="text-2xl font-semibold text-[#171C19] tracking-tight font-mono">
-              {periodLeads.length}
+              <AnimatedNumber value={periodLeads.length} delay={countDelay.metricBase} duration={420} />
             </span>
             <span className="text-[11px] font-medium text-[#16865D]">
               Active
@@ -554,7 +547,7 @@ export default function Overview() {
           style={
             playEntrance
               ? { animation: 'dash-card-enter 250ms cubic-bezier(0.22, 1, 0.36, 1) calc(var(--dash-metric-base) + 45ms) both' }
-              : undefined
+              : staggerStyle(225, 250)
           }
           className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-[0_1px_2px_rgba(23,28,25,0.02)] hover:border-[#087F5B] hover:shadow-xs transition-all cursor-pointer group"
           title="Click to view all appointments in schedule"
@@ -567,7 +560,7 @@ export default function Overview() {
           </div>
           <div className="flex items-baseline justify-between">
             <span className="text-2xl font-semibold text-[#171C19] tracking-tight font-mono">
-              {periodAppointments.length}
+              <AnimatedNumber value={periodAppointments.length} delay={countDelay.metricBase + 45} duration={420} />
             </span>
             <span className="text-[11px] text-[#737B75]">
               Booked
@@ -582,7 +575,7 @@ export default function Overview() {
           style={
             playEntrance
               ? { animation: 'dash-card-enter 250ms cubic-bezier(0.22, 1, 0.36, 1) calc(var(--dash-metric-base) + 90ms) both' }
-              : undefined
+              : staggerStyle(265, 250)
           }
           className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-[0_1px_2px_rgba(23,28,25,0.02)] hover:border-[#087F5B] hover:shadow-xs transition-all cursor-pointer group"
           title="Click to view all won deals"
@@ -595,10 +588,10 @@ export default function Overview() {
           </div>
           <div className="flex items-baseline justify-between">
             <span className="text-2xl font-semibold text-[#171C19] tracking-tight font-mono">
-              {wonDeals.length}
+              <AnimatedNumber value={wonDeals.length} delay={countDelay.metricBase + 90} duration={420} />
             </span>
             <span className="text-[11px] text-[#087F5B] font-mono font-semibold">
-              {fmt(totalWonRevenue)}
+              <AnimatedNumber value={totalWonRevenue} delay={countDelay.metricBase + 90} duration={420} formatter={fmt} />
             </span>
           </div>
           <span className="text-[11px] text-[#9AA19B] group-hover:text-[#087F5B] block mt-1 transition-colors">Closed contracts →</span>
@@ -610,7 +603,7 @@ export default function Overview() {
           style={
             playEntrance
               ? { animation: 'dash-card-enter 250ms cubic-bezier(0.22, 1, 0.36, 1) calc(var(--dash-metric-base) + 135ms) both' }
-              : undefined
+              : staggerStyle(305, 250)
           }
           className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-[0_1px_2px_rgba(23,28,25,0.02)] hover:border-[#087F5B] hover:shadow-xs transition-all cursor-pointer group"
           title="Click to open conversion & funnel analytics"
@@ -623,7 +616,12 @@ export default function Overview() {
           </div>
           <div className="flex items-baseline justify-between">
             <span className="text-2xl font-semibold text-[#171C19] tracking-tight font-mono">
-              {conversionRate}%
+              <AnimatedNumber
+                value={conversionRate}
+                delay={countDelay.metricBase + 135}
+                duration={420}
+                formatter={(v) => `${Math.round(v)}%`}
+              />
             </span>
             <span className="text-[11px] text-[#16865D]">
               Won / Leads
@@ -638,7 +636,7 @@ export default function Overview() {
           style={
             playEntrance
               ? { animation: 'dash-card-enter 250ms cubic-bezier(0.22, 1, 0.36, 1) calc(var(--dash-metric-base) + 180ms) both' }
-              : undefined
+              : staggerStyle(345, 250)
           }
           className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-[0_1px_2px_rgba(23,28,25,0.02)] hover:border-[#087F5B] hover:shadow-xs transition-all cursor-pointer group col-span-2 sm:col-span-1"
           title="Click to open Costs & Usage page"
@@ -651,7 +649,7 @@ export default function Overview() {
           </div>
           <div className="flex items-baseline justify-between">
             <span className="text-2xl font-semibold text-[#171C19] tracking-tight font-mono">
-              {fmt(totalExpenses)}
+              <AnimatedNumber value={totalExpenses} delay={countDelay.metricBase + 180} duration={420} formatter={fmt} />
             </span>
             <span className="text-[11px] text-[#737B75]">
               Budget
@@ -669,7 +667,7 @@ export default function Overview() {
           style={
             playEntrance
               ? { animation: 'dash-card-enter 260ms cubic-bezier(0.22, 1, 0.36, 1) var(--dash-chart1-delay) both' }
-              : undefined
+              : staggerStyle(310, 260)
           }
         >
           <div
@@ -697,7 +695,7 @@ export default function Overview() {
             onClick={() => navigate(`/deals?status=won&period=${dateRange}`)}
             title="Click chart to inspect Won Deals"
           >
-            {chartsReady && (
+            {chartsReady && !state.isLoading ? (
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={revenueData} margin={{ top: 10, right: 15, bottom: 5, left: 5 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#EDF0ED" vertical={false} />
@@ -728,6 +726,15 @@ export default function Overview() {
                   />
                 </LineChart>
               </ResponsiveContainer>
+            ) : (
+              <div className="flex h-full flex-col justify-center px-2">
+                <SkeletonLines
+                  label="Loading revenue chart"
+                  done={chartsReady && !state.isLoading}
+                  lines={4}
+                  widths={["w-1/3", "w-full", "w-5/6", "w-2/3"]}
+                />
+              </div>
             )}
           </div>
         </div>
@@ -738,7 +745,7 @@ export default function Overview() {
           style={
             playEntrance
               ? { animation: 'dash-card-enter 260ms cubic-bezier(0.22, 1, 0.36, 1) var(--dash-chart2-delay) both' }
-              : undefined
+              : staggerStyle(365, 260)
           }
         >
           <div className="flex items-center justify-between pb-4 mb-3 border-b border-[#EDF0ED]">
@@ -763,7 +770,11 @@ export default function Overview() {
             </button>
           </div>
 
-          {leadsBySource.length === 0 ? (
+          {state.isLoading && state.leads.length === 0 ? (
+            <div className="min-h-[260px] sm:h-64 flex items-center px-2">
+              <SkeletonLines label="Loading lead sources" lines={4} widths={["w-1/2", "w-full", "w-5/6", "w-3/4"]} />
+            </div>
+          ) : leadsBySource.length === 0 ? (
             <div className="h-48 flex flex-col items-center justify-center text-center p-4">
               <Users size={28} className="text-[#9AA19B] mb-2 opacity-40" />
               <p className="text-xs font-semibold text-[#171C19]">No lead acquisition data yet</p>
@@ -772,7 +783,7 @@ export default function Overview() {
           ) : (
             <div className="min-h-[260px] sm:h-64 flex flex-col sm:flex-row items-center gap-4 sm:gap-6 py-2">
               <div className="w-full sm:w-1/2 h-48 sm:h-full cursor-pointer shrink-0" title="Click slice to filter leads by source">
-                {chartsReady && (
+                {chartsReady ? (
                   <ResponsiveContainer width="100%" height="100%">
                     <PieChart>
                       <Pie
@@ -801,12 +812,16 @@ export default function Overview() {
                       <Tooltip content={<CustomChartTooltip />} />
                     </PieChart>
                   </ResponsiveContainer>
+                ) : (
+                  <div className="flex h-full items-center justify-center px-4">
+                    <SkeletonLines label="Loading acquisition chart" lines={3} />
+                  </div>
                 )}
               </div>
 
               {/* Custom Clean Legend List (Clickable rows, responsive wrap) */}
               <div className="w-full sm:w-1/2 space-y-1 text-xs">
-                {chartsReady && leadsBySource.map((item, i) => (
+                {chartsReady ? leadsBySource.map((item, i) => (
                   <div
                     key={item.source}
                     onClick={() => {
@@ -818,7 +833,7 @@ export default function Overview() {
                         ? {
                             animation: `dash-nav-item 200ms cubic-bezier(0.22, 1, 0.36, 1) ${240 + i * 40}ms both`,
                           }
-                        : undefined
+                        : rowStaggerStyle(i, 410, 35, 8, 200)
                     }
                     className="flex items-center justify-between py-1.5 px-2 rounded-lg hover:bg-[#F5F6F4] border-b border-[#EDF0ED] last:border-0 cursor-pointer group transition-colors"
                     title={`Filter leads by ${item.source}`}
@@ -835,7 +850,9 @@ export default function Overview() {
                       <ArrowUpRight size={11} className="text-[#9AA19B] group-hover:text-[#087F5B] transition-transform" />
                     </span>
                   </div>
-                ))}
+                )) : (
+                  <SkeletonLines label="Loading channel breakdown" lines={4} widths={["w-5/6", "w-full", "w-4/5", "w-2/3"]} />
+                )}
               </div>
             </div>
           )}
@@ -848,7 +865,7 @@ export default function Overview() {
           style={
             playEntrance
               ? { animation: 'dash-card-enter 260ms cubic-bezier(0.22, 1, 0.36, 1) var(--dash-lower-delay) both' }
-              : undefined
+              : staggerStyle(415, 260)
           }
         >
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 mb-3 border-b border-[#EDF0ED]">
@@ -904,28 +921,34 @@ export default function Overview() {
             onClick={() => navigate(`/costs?period=${dateRange}`)}
             title="Click to view detailed Costs breakdown"
           >
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={costsData} margin={{ top: 10, right: 15, bottom: 5, left: 5 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#EDF0ED" vertical={false} />
-                <XAxis
-                  dataKey="month"
-                  tick={{ fontSize: 11, fill: '#737B75' }}
-                  axisLine={{ stroke: '#E8ECE8' }}
-                  tickLine={false}
-                />
-                <YAxis
-                  tick={{ fontSize: 11, fill: '#737B75' }}
-                  axisLine={false}
-                  tickLine={false}
-                  tickFormatter={v => `$${v}`}
-                />
-                <Tooltip content={<CustomChartTooltip />} />
-                <Bar dataKey="ai" name="AI & LLM" stackId="costs" fill="#087F5B" radius={[0, 0, 0, 0]} />
-                <Bar dataKey="telephony" name="Telephony" stackId="costs" fill="#4778A8" radius={[0, 0, 0, 0]} />
-                <Bar dataKey="ads" name="Advertising" stackId="costs" fill="#B7791F" radius={[0, 0, 0, 0]} />
-                <Bar dataKey="other" name="Other Tools" stackId="costs" fill="#9AA19B" radius={[3, 3, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
+            {chartsReady && !state.isLoading ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={costsData} margin={{ top: 10, right: 15, bottom: 5, left: 5 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#EDF0ED" vertical={false} />
+                  <XAxis
+                    dataKey="month"
+                    tick={{ fontSize: 11, fill: '#737B75' }}
+                    axisLine={{ stroke: '#E8ECE8' }}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    tick={{ fontSize: 11, fill: '#737B75' }}
+                    axisLine={false}
+                    tickLine={false}
+                    tickFormatter={v => `$${v}`}
+                  />
+                  <Tooltip content={<CustomChartTooltip />} />
+                  <Bar dataKey="ai" name="AI & LLM" stackId="costs" fill="#087F5B" radius={[0, 0, 0, 0]} animationDuration={420} />
+                  <Bar dataKey="telephony" name="Telephony" stackId="costs" fill="#4778A8" radius={[0, 0, 0, 0]} animationDuration={420} />
+                  <Bar dataKey="ads" name="Advertising" stackId="costs" fill="#B7791F" radius={[0, 0, 0, 0]} animationDuration={420} />
+                  <Bar dataKey="other" name="Other Tools" stackId="costs" fill="#9AA19B" radius={[3, 3, 0, 0]} animationDuration={420} />
+                </BarChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="flex h-full flex-col justify-center px-2">
+                <SkeletonLines label="Loading operating expenses chart" lines={4} widths={["w-2/5", "w-full", "w-4/5", "w-3/5"]} />
+              </div>
+            )}
           </div>
         </div>
 
@@ -935,7 +958,7 @@ export default function Overview() {
           style={
             playEntrance
               ? { animation: 'dash-card-enter 260ms cubic-bezier(0.22, 1, 0.36, 1) calc(var(--dash-lower-delay) + 60ms) both' }
-              : undefined
+              : staggerStyle(460, 260)
           }
         >
           <div className="flex items-center justify-between pb-4 mb-3 border-b border-[#EDF0ED]">
@@ -961,57 +984,64 @@ export default function Overview() {
           </div>
 
           <div className="h-64 cursor-pointer" title="Click any stage bar to open corresponding view">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={funnelData} layout="vertical" margin={{ top: 5, right: 35, bottom: 5, left: 15 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#EDF0ED" horizontal={false} />
-                <XAxis
-                  type="number"
-                  tick={{ fontSize: 11, fill: '#737B75' }}
-                  axisLine={{ stroke: '#E8ECE8' }}
-                  tickLine={false}
-                  allowDecimals={false}
-                />
-                <YAxis
-                  type="category"
-                  dataKey="stage"
-                  tick={{ fontSize: 11, fill: '#171C19' }}
-                  axisLine={false}
-                  tickLine={false}
-                  width={110}
-                />
-                <Tooltip content={<FunnelTooltip />} />
-                <Bar
-                  dataKey="count"
-                  name="Count"
-                  radius={[0, 4, 4, 0]}
-                  barSize={22}
-                  className="cursor-pointer"
-                  onClick={(entry: any) => {
-                    if (!entry) return;
-                    playSound('charts.pointSelect');
-                    const stage = entry.stage;
-                    if (stage === 'Leads') navigate(`/leads?period=${dateRange}`);
-                    else if (stage === 'Contacted' || stage === 'Responded') navigate('/pipeline');
-                    else if (stage === 'Meeting Booked') navigate(`/meetings?period=${dateRange}`);
-                    else if (stage === 'Deal Won') navigate(`/deals?status=won&period=${dateRange}`);
-                  }}
-                >
-                  <LabelList
-                    dataKey="count"
-                    position="right"
-                    fill="#737B75"
-                    fontSize={11}
-                    fontWeight={600}
-                    offset={8}
-                    formatter={(val: any) => `${val}`}
+            {chartsReady && !state.isLoading ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={funnelData} layout="vertical" margin={{ top: 5, right: 35, bottom: 5, left: 15 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#EDF0ED" horizontal={false} />
+                  <XAxis
+                    type="number"
+                    tick={{ fontSize: 11, fill: '#737B75' }}
+                    axisLine={{ stroke: '#E8ECE8' }}
+                    tickLine={false}
+                    allowDecimals={false}
                   />
-                  {funnelData.map((_, i) => {
-                    const barColors = ['#087F5B', '#16865D', '#4778A8', '#B7791F', '#075C46'];
-                    return <Cell key={i} fill={barColors[i % barColors.length]} />;
-                  })}
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
+                  <YAxis
+                    type="category"
+                    dataKey="stage"
+                    tick={{ fontSize: 11, fill: '#171C19' }}
+                    axisLine={false}
+                    tickLine={false}
+                    width={110}
+                  />
+                  <Tooltip content={<FunnelTooltip />} />
+                  <Bar
+                    dataKey="count"
+                    name="Count"
+                    radius={[0, 4, 4, 0]}
+                    barSize={22}
+                    animationDuration={420}
+                    className="cursor-pointer"
+                    onClick={(entry: any) => {
+                      if (!entry) return;
+                      playSound('charts.pointSelect');
+                      const stage = entry.stage;
+                      if (stage === 'Leads') navigate(`/leads?period=${dateRange}`);
+                      else if (stage === 'Contacted' || stage === 'Responded') navigate('/pipeline');
+                      else if (stage === 'Meeting Booked') navigate(`/meetings?period=${dateRange}`);
+                      else if (stage === 'Deal Won') navigate(`/deals?status=won&period=${dateRange}`);
+                    }}
+                  >
+                    <LabelList
+                      dataKey="count"
+                      position="right"
+                      fill="#737B75"
+                      fontSize={11}
+                      fontWeight={600}
+                      offset={8}
+                      formatter={(val: any) => `${val}`}
+                    />
+                    {funnelData.map((_, i) => {
+                      const barColors = ['#087F5B', '#16865D', '#4778A8', '#B7791F', '#075C46'];
+                      return <Cell key={i} fill={barColors[i % barColors.length]} />;
+                    })}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="flex h-full flex-col justify-center px-2">
+                <SkeletonLines label="Loading conversion funnel" lines={4} widths={["w-full", "w-4/5", "w-3/5", "w-2/5"]} />
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -1024,7 +1054,7 @@ export default function Overview() {
           style={
             playEntrance
               ? { animation: 'dash-card-enter 260ms cubic-bezier(0.22, 1, 0.36, 1) calc(var(--dash-lower-delay) + 120ms) both' }
-              : undefined
+              : staggerStyle(505, 260)
           }
         >
           <div className="flex items-center justify-between pb-3 mb-3 border-b border-[#EDF0ED]">
@@ -1043,7 +1073,11 @@ export default function Overview() {
             </button>
           </div>
 
-          {recentLeads.length === 0 ? (
+          {state.isLoading && recentLeads.length === 0 ? (
+            <div className="py-4 px-1">
+              <SkeletonLines label="Loading recent inquiries" lines={3} />
+            </div>
+          ) : recentLeads.length === 0 ? (
             <p className="text-xs text-[#9AA19B] py-8 text-center">No new inquiries in the past 24 hours.</p>
           ) : (
             <div className="divide-y divide-[#EDF0ED]">
@@ -1057,10 +1091,10 @@ export default function Overview() {
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="w-8 h-8 rounded-lg bg-[#F5F6F4] group-hover:bg-white border border-[#E8ECE8] text-[#171C19] flex items-center justify-center text-xs font-semibold shrink-0 transition-colors">
-                      {lead.name.split(' ').map(n => n[0]).join('')}
+                      {(lead.name || 'L').split(' ').filter(Boolean).map(n => n[0]).join('') || 'L'}
                     </div>
                     <div className="min-w-0">
-                      <p className="text-xs font-medium text-[#171C19] group-hover:text-[#087F5B] transition-colors truncate">{lead.name}</p>
+                      <p className="text-xs font-medium text-[#171C19] group-hover:text-[#087F5B] transition-colors truncate">{lead.name || 'Unnamed Lead'}</p>
                       <p className="text-[11px] text-[#737B75]">{sourceLabels[lead.source] || lead.source}</p>
                     </div>
                   </div>
@@ -1098,7 +1132,7 @@ export default function Overview() {
           style={
             playEntrance
               ? { animation: 'dash-card-enter 260ms cubic-bezier(0.22, 1, 0.36, 1) calc(var(--dash-lower-delay) + 180ms) both' }
-              : undefined
+              : staggerStyle(550, 260)
           }
         >
           <div className="flex items-center justify-between pb-3 mb-3 border-b border-[#EDF0ED]">
@@ -1117,7 +1151,11 @@ export default function Overview() {
             </button>
           </div>
 
-          {upcomingAppointments.length === 0 ? (
+          {state.isLoading && upcomingAppointments.length === 0 ? (
+            <div className="py-4 px-1">
+              <SkeletonLines label="Loading upcoming appointments" lines={3} />
+            </div>
+          ) : upcomingAppointments.length === 0 ? (
             <p className="text-xs text-[#9AA19B] py-8 text-center">No upcoming appointments within the next 3 days.</p>
           ) : (
             <div className="divide-y divide-[#EDF0ED] max-h-[280px] overflow-y-auto">
@@ -1155,98 +1193,6 @@ export default function Overview() {
         </div>
       </div>
 
-      {/* ─── AI Operational Telemetry ─── */}
-      <div
-        className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-[0_1px_3px_rgba(23,28,25,0.02)]"
-        style={
-          playEntrance
-            ? { animation: 'dash-card-enter 260ms cubic-bezier(0.22, 1, 0.36, 1) calc(var(--dash-lower-delay) + 220ms) both' }
-            : undefined
-        }
-      >
-        <div className="flex items-center justify-between pb-3 mb-3 border-b border-[#EDF0ED]">
-          <div>
-            <h3 className="text-sm font-semibold text-[#171C19]">AI Autonomous Operations</h3>
-            <p className="text-xs text-[#737B75]">Make.com orchestration & Vapi voice execution</p>
-          </div>
-          <button
-            type="button"
-            onClick={() => navigate('/automation')}
-            className="text-[11px] font-medium text-[#075C46] bg-[#EAF5EF] hover:bg-[#087F5B] hover:text-white px-2.5 py-1 rounded-lg border border-[#087F5B]/20 transition-all cursor-pointer"
-            title="Open Automations & Operations"
-          >
-            Active Workflows →
-          </button>
-        </div>
-
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
-          <div
-            onClick={() => navigate('/calls')}
-            className="p-3 rounded-lg bg-[#F5F6F4] border border-[#E8ECE8] hover:border-[#087F5B] hover:bg-white hover:shadow-xs transition-all cursor-pointer group"
-            title="Click to view Call Logs"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#737B75] group-hover:text-[#087F5B] transition-colors">Calls Handled</span>
-              <ArrowUpRight size={12} className="text-[#9AA19B] group-hover:text-[#087F5B] transition-colors" />
-            </div>
-            <p className="text-xl font-semibold font-mono text-[#171C19] mt-0.5">{callsHandledCount}</p>
-            <span className="text-[10px] text-[#737B75]">Inbound & Outbound</span>
-          </div>
-
-          <div
-            onClick={() => navigate('/pipeline')}
-            className="p-3 rounded-lg bg-[#F5F6F4] border border-[#E8ECE8] hover:border-[#087F5B] hover:bg-white hover:shadow-xs transition-all cursor-pointer group"
-            title="Click to view Contacted in Pipeline"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#737B75] group-hover:text-[#087F5B] transition-colors">Messages Sent</span>
-              <ArrowUpRight size={12} className="text-[#9AA19B] group-hover:text-[#087F5B] transition-colors" />
-            </div>
-            <p className="text-xl font-semibold font-mono text-[#171C19] mt-0.5">{contactedCount}</p>
-            <span className="text-[10px] text-[#737B75]">Contacted in pipeline</span>
-          </div>
-
-          <div
-            onClick={() => navigate('/pipeline')}
-            className="p-3 rounded-lg bg-[#F5F6F4] border border-[#E8ECE8] hover:border-[#16865D] hover:bg-white hover:shadow-xs transition-all cursor-pointer group"
-            title="Click to view Follow-ups in Pipeline"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#737B75] group-hover:text-[#16865D] transition-colors">Follow-ups Done</span>
-              <ArrowUpRight size={12} className="text-[#9AA19B] group-hover:text-[#16865D] transition-colors" />
-            </div>
-            <p className="text-xl font-semibold font-mono text-[#16865D] mt-0.5">{followUpCount}</p>
-            <span className="text-[10px] text-[#737B75]">Pipeline follow-ups</span>
-          </div>
-
-          <div
-            onClick={() => navigate('/calls?tab=missed')}
-            className="p-3 rounded-lg bg-[#F5F6F4] border border-[#E8ECE8] hover:border-[#087F5B] hover:bg-white hover:shadow-xs transition-all cursor-pointer group"
-            title="Click to view Missed Call Recovery"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#737B75] group-hover:text-[#087F5B] transition-colors">Missed Recovered</span>
-              <ArrowUpRight size={12} className="text-[#9AA19B] group-hover:text-[#087F5B] transition-colors" />
-            </div>
-            <p className="text-xl font-semibold font-mono text-[#171C19] mt-0.5">{missedRecoveredCount}</p>
-            <span className="text-[10px] text-[#737B75]">Converted callers</span>
-          </div>
-
-          <div
-            onClick={() => navigate('/automation')}
-            className="p-3 rounded-lg bg-[#F5F6F4] border border-[#E8ECE8] hover:border-[#C44D4D] hover:bg-white hover:shadow-xs transition-all cursor-pointer group col-span-2 sm:col-span-1 lg:col-span-1"
-            title="Click to inspect Automations and Exceptions"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#C44D4D]">Exceptions</span>
-              <ArrowUpRight size={12} className="text-[#C44D4D]" />
-            </div>
-            <p className="text-xl font-semibold font-mono text-[#C44D4D] mt-0.5">{exceptionsCount}</p>
-            <span className="text-[10px] text-[#737B75]">Non-deliveries</span>
-          </div>
-        </div>
-      </div>
-
       {/* ─── Lead Details Modal ─── */}
       {activeLead && (
         <Modal
@@ -1260,11 +1206,11 @@ export default function Overview() {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 bg-[#F5F6F4] rounded-xl border border-[#E8ECE8]">
               <div className="flex items-center gap-3">
                 <div className="w-12 h-12 rounded-xl bg-white border border-[#E8ECE8] text-[#171C19] flex items-center justify-center font-bold text-base shadow-xs">
-                  {activeLead.name.split(' ').map(n => n[0]).join('')}
+                  {(activeLead.name || 'L').split(' ').filter(Boolean).map(n => n[0]).join('') || 'L'}
                 </div>
                 <div>
                   <div className="flex items-center gap-2 flex-wrap">
-                    <h4 className="text-base font-semibold text-[#171C19]">{activeLead.name}</h4>
+                    <h4 className="text-base font-semibold text-[#171C19]">{activeLead.name || 'Unnamed Lead'}</h4>
                     <StatusBadge status={activeLead.status} />
                   </div>
                   <p className="text-xs text-[#737B75] mt-0.5">
@@ -1339,7 +1285,7 @@ export default function Overview() {
                 <div className="min-w-0">
                   <span className="text-[10px] text-[#737B75] uppercase font-semibold tracking-wider block">Pipeline Stage</span>
                   <span className="text-xs font-medium text-[#171C19] capitalize truncate block">
-                    {activeLead.pipelineStage.replace(/_/g, ' ')}
+                    {(activeLead.pipelineStage || 'leads').replace(/_/g, ' ')}
                   </span>
                 </div>
               </div>

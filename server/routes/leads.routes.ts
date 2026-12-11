@@ -3,6 +3,7 @@ import { db } from '../db';
 import { requireAnyAuth, type AuthenticatedRequest } from '../middleware/auth';
 import { buildOutboxEvent, outboxDispatcher } from '../services/outbox.service';
 import type { Lead, ActivityEvent, PipelineStage } from '../../src/types';
+import { normalizeExplicitLeadStatus } from '../../src/utils/leadStatus';
 
 const router = Router();
 
@@ -18,15 +19,15 @@ const ALLOWED_UPDATE_FIELDS = [
 router.get('/leads', requireAnyAuth(['leads:read', 'leads:write']), async (req, res) => {
   try {
     const includeDeleted = req.query.includeDeleted === 'true';
-    let leads = await db.getLeads(includeDeleted);
+    let leads = await db.syncAllLeadLifecycleStatuses(includeDeleted);
     const { status, source, temperature, stage, search, filter } = req.query;
 
     if (search && typeof search === 'string') {
       const q = search.toLowerCase();
       leads = leads.filter(l =>
-        l.name.toLowerCase().includes(q) ||
+        (l.name || '').toLowerCase().includes(q) ||
         (l.email && l.email.toLowerCase().includes(q)) ||
-        l.phone.includes(q)
+        (l.phone || '').includes(q)
       );
     }
 
@@ -56,7 +57,7 @@ router.get('/leads', requireAnyAuth(['leads:read', 'leads:write']), async (req, 
 // Real CSV Export
 router.get('/leads/export', requireAnyAuth(['leads:read']), async (_req, res) => {
   try {
-    const leads = await db.getLeads(false);
+    const leads = await db.syncAllLeadLifecycleStatuses(false);
     const headers = ['ID', 'Name', 'Email', 'Phone', 'Source', 'Status', 'Temperature', 'Pipeline Stage', 'Date Received', 'Last Activity', 'Next Action'];
     const rows = leads.map(l => [
       `"${l.id}"`,
@@ -95,17 +96,18 @@ router.post('/leads', requireAnyAuth(['leads:write']), async (req: Authenticated
       ? body.stageHistory
       : [stage];
 
+    const dateReceived = body.dateReceived || now;
     const newLead: Lead = {
       id: body.id || `lead-${Date.now()}`,
       name: body.name.trim(),
       email: body.email || '',
       phone: body.phone.trim(),
       source: body.source || 'manual',
-      status: body.status || 'new',
+      status: normalizeExplicitLeadStatus(body.status, dateReceived),
       temperature: body.temperature || 'warm',
       pipelineStage: stage,
       stageHistory,
-      dateReceived: body.dateReceived || now,
+      dateReceived,
       lastActivity: now,
       nextAction: body.nextAction || 'Initial outreach pending',
       aiSummary: body.aiSummary || 'Lead received.',
@@ -166,8 +168,11 @@ router.patch('/leads/:id', requireAnyAuth(['leads:write']), async (req: Authenti
     const changedFields: string[] = [];
     for (const key of ALLOWED_UPDATE_FIELDS) {
       if (req.body[key] !== undefined) {
-        patch[key] = req.body[key];
-        if (req.body[key] !== (existing as any)[key]) {
+        const nextVal = key === 'status'
+          ? normalizeExplicitLeadStatus(req.body[key], existing.dateReceived)
+          : req.body[key];
+        patch[key] = nextVal;
+        if (nextVal !== (existing as any)[key]) {
           changedFields.push(key);
         }
       }

@@ -1,7 +1,7 @@
 // ─── Core types for Olioceta CRM ───
 
 export type LeadSource = 'meta_ads' | 'google_ads' | 'website' | 'direct_call' | 'whatsapp' | 'manual' | 'referral';
-export type LeadStatus = 'new' | 'contacted' | 'responded' | 'qualified' | 'unqualified' | 'converted' | 'lost';
+export type LeadStatus = 'new' | 'regular' | 'booked' | 'cancelled' | 'dealed' | 'won' | 'lost';
 export type LeadTemperature = 'hot' | 'warm' | 'cold';
 export type PipelineStage = 'leads' | 'contacted' | 'responded' | 'follow_up' | 'meeting_booked' | 'deal_won';
 export type TimePeriod =

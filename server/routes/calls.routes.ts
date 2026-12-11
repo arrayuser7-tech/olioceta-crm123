@@ -9,6 +9,7 @@ import {
   type Appointment,
   type CostEntry,
 } from '../../src/types';
+import { getTimeBasedLeadStatus, resolveLeadStatus } from '../../src/utils/leadStatus';
 
 const router = Router();
 
@@ -289,7 +290,7 @@ router.post('/calls/ingest', requireAnyAuth(['calls:ingest']), async (req, res) 
         name: customerName,
         phone,
         source: 'direct_call',
-        status: body.outcome === 'answered' ? 'contacted' : 'new',
+        status: body.bookedAppointment ? 'booked' : getTimeBasedLeadStatus(callDateIso),
         temperature: body.customerIntent?.toLowerCase().includes('emergency') || body.customerIntent?.toLowerCase().includes('book') ? 'hot' : 'warm',
         pipelineStage: 'contacted',
         stageHistory: ['leads', 'contacted'],
@@ -305,11 +306,12 @@ router.post('/calls/ingest', requireAnyAuth(['calls:ingest']), async (req, res) 
       lead = await db.insertLead(newLead);
     } else {
       // Update lead's last activity
-      await db.updateLead(lead.id, {
+      const updated = await db.updateLead(lead.id, {
         lastActivity: callDateIso,
         nextAction: body.nextAction || lead.nextAction,
         aiSummary: body.aiSummary || lead.aiSummary,
       });
+      if (updated) lead = updated;
     }
 
     // 2. Handle linked appointment booking if specified in call payload
@@ -335,15 +337,22 @@ router.post('/calls/ingest', requireAnyAuth(['calls:ingest']), async (req, res) 
       const savedApt = await db.insertAppointment(newApt);
       linkedAppointmentId = savedApt.id;
 
-      // Advance lead to meeting_booked
+      // Advance lead to meeting_booked and persist lifecycle status ('booked' unless deal exists)
+      const [allApts, allDeals] = await Promise.all([
+        db.getAppointments(false),
+        db.getDeals(false),
+      ]);
+      const nextStatus = resolveLeadStatus(lead, allApts, allDeals, { forceFromEntities: true });
       const history = lead.stageHistory || [lead.pipelineStage];
       const newHistory = history.includes('meeting_booked') ? history : [...history, 'meeting_booked' as const];
-      await db.updateLead(lead.id, {
+      const bookedLead = await db.updateLead(lead.id, {
+        status: nextStatus,
         pipelineStage: 'meeting_booked',
         stageHistory: newHistory,
         lastActivity: callDateIso,
         nextAction: `${newApt.type} on ${newApt.date} at ${newApt.time}`,
       });
+      if (bookedLead) lead = bookedLead;
     }
 
     // 3. Calculate total call cost in USD from costBreakdown or fallback cost

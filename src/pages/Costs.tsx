@@ -28,8 +28,10 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { playSound } from '@/services/audio/AudioManager';
+import { AnimatedNumber, staggerStyle, rowStaggerStyle } from '@/components/AnimatedNumber';
 import { parseLocalDate, useReactiveNow } from '@/utils/dateFilters';
 import { COST_CATEGORIES, normalizeCostCategory } from '@/types';
+import { formatProviderLabel } from '@/utils/providerLabels';
 
 // Palette matching global design system
 const CATEGORY_COLORS: Record<string, string> = {
@@ -237,7 +239,7 @@ export default function Costs() {
       const entrySec = getEntrySeconds(entry);
       const unit = (entry.usageUnit || '').trim().toLowerCase();
       const entryCalls = unit === 'calls' || unit === 'call' ? Math.max(1, Math.round(entry.usageQuantity || 1)) : 1;
-      const isOutbound = entry.description.toLowerCase().includes('outbound');
+      const isOutbound = (entry.description || '').toLowerCase().includes('outbound');
       const existing = callMap.get(dedupeKey);
       if (!existing) {
         callMap.set(dedupeKey, {
@@ -327,7 +329,7 @@ export default function Costs() {
     const totalCost = waRecords.reduce((sum, c) => sum + c.amount, 0);
     const totalMessages = waRecords.reduce((sum, c) => sum + (c.usageQuantity || 0), 0);
     const sent = waRecords
-      .filter(c => !c.description.toLowerCase().includes('inbound'))
+      .filter(c => !(c.description || '').toLowerCase().includes('inbound'))
       .reduce((sum, c) => sum + (c.usageQuantity || 0), 0);
     const received = Math.max(0, totalMessages - sent);
 
@@ -337,7 +339,7 @@ export default function Costs() {
       sent,
       received,
       templatesSent: waRecords
-        .filter(c => c.description.toLowerCase().includes('template'))
+        .filter(c => (c.description || '').toLowerCase().includes('template'))
         .reduce((sum, c) => sum + (c.usageQuantity || 0), 0),
       serviceConversations: received,
     };
@@ -388,11 +390,11 @@ export default function Costs() {
     const categories = [...COST_CATEGORIES];
 
     const categoryDescriptions: Record<string, string> = {
-      'Voice & Telephony': 'Carrier lines, inbound & outbound minutes (Telnyx)',
-      'AI Voice Agent': 'Speech-to-text, LLM prompt synthesis & agent processing (Vapi)',
-      'LLM APIs': 'Token generation & multi-model inference (OpenAI, Gemini, Groq)',
-      'WhatsApp': 'Conversations & template messages (Meta WhatsApp Business API)',
-      'Automation': 'Cloud scenario executions & webhook orchestration (Make.com)',
+      'Voice & Telephony': 'Carrier lines, inbound & outbound minutes (Number Provider)',
+      'AI Voice Agent': 'Speech-to-text, LLM prompt synthesis & agent processing (Voice Provider)',
+      'LLM APIs': 'Token generation & multi-model inference (LLM Providers)',
+      'WhatsApp': 'Conversations & template messages (Messaging Provider)',
+      'Automation': 'Cloud scenario executions & webhook orchestration (Workflow Automation)',
       'Software & Hosting': 'CRM edge hosting, database, domain & SSL infrastructure',
     };
 
@@ -427,12 +429,13 @@ export default function Costs() {
     let result = [...periodCosts];
 
     if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
+      const q = searchQuery.trim().toLowerCase();
       result = result.filter(
         item =>
-          item.provider.toLowerCase().includes(q) ||
-          item.description.toLowerCase().includes(q) ||
-          (item.modelName && item.modelName.toLowerCase().includes(q))
+          (item.provider || '').toLowerCase().includes(q) ||
+          formatProviderLabel(item.provider).toLowerCase().includes(q) ||
+          (item.description || '').toLowerCase().includes(q) ||
+          ((item.modelName || '').toLowerCase().includes(q))
       );
     }
 
@@ -462,7 +465,10 @@ export default function Costs() {
   return (
     <div className="space-y-6 pb-12">
       {/* ─── 1. Header & Primary Filters ─── */}
-      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 pb-2 border-b border-[#EDF0ED]">
+      <div
+        className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 pb-2 border-b border-[#EDF0ED]"
+        style={staggerStyle(0, 260)}
+      >
         <div>
           <h2 className="text-xl font-bold text-[#171C19] tracking-tight">
             AI Infrastructure & Operational Costs
@@ -517,7 +523,10 @@ export default function Costs() {
 
       {/* Active Dashboard Filter Banner */}
       {(categoryParam || periodParam || monthParam) && (
-        <div className="flex items-center justify-between p-3 px-4 rounded-xl bg-[#EAF5EF] border border-[#087F5B]/20 text-xs text-[#075C46] shadow-xs">
+        <div
+          className="flex items-center justify-between p-3 px-4 rounded-xl bg-[#EAF5EF] border border-[#087F5B]/20 text-xs text-[#075C46] shadow-xs"
+          style={staggerStyle(45, 240)}
+        >
           <div className="flex items-center gap-2">
             <Filter size={14} className="text-[#087F5B]" />
             <span>
@@ -550,7 +559,10 @@ export default function Costs() {
       {/* ─── 3. Dashboard KPI Cards ─── */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
         {/* A. Total Operational Costs */}
-        <div className="bg-white rounded-xl border-2 border-[#087F5B]/30 p-4 shadow-xs relative overflow-hidden bg-gradient-to-br from-white to-[#EAF5EF]/30">
+        <div
+          className="bg-white rounded-xl border-2 border-[#087F5B]/30 p-4 shadow-xs relative overflow-hidden bg-gradient-to-br from-white to-[#EAF5EF]/30"
+          style={staggerStyle(70, 250)}
+        >
           <div className="flex items-center justify-between mb-2">
             <span className="text-[11px] font-semibold text-[#075C46] uppercase tracking-wider">
               Total Operational Costs
@@ -560,7 +572,7 @@ export default function Costs() {
             </div>
           </div>
           <div className="text-2xl font-bold font-mono text-[#171C19] tracking-tight">
-            {formatCost(totalOperationalCostUSD)}
+            <AnimatedNumber value={totalOperationalCostUSD} delay={85} duration={460} formatter={formatCost} />
           </div>
           <p className="text-[11px] text-[#737B75] mt-1.5 leading-snug">
             All AI, voice, messaging & software systems
@@ -568,7 +580,7 @@ export default function Costs() {
         </div>
 
         {/* B. Total Voice Minutes */}
-        <div className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-xs">
+        <div className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-xs" style={staggerStyle(115, 250)}>
           <div className="flex items-center justify-between mb-2">
             <span className="text-[11px] font-semibold text-[#737B75] uppercase tracking-wider">
               Total Voice Minutes
@@ -578,7 +590,13 @@ export default function Costs() {
             </div>
           </div>
           <div className="text-2xl font-bold font-mono text-[#171C19] tracking-tight">
-            {voiceUsageData.totalMinutes.toLocaleString()} <span className="text-xs font-normal text-[#737B75]">mins</span>
+            <AnimatedNumber
+              value={voiceUsageData.totalMinutes}
+              delay={130}
+              duration={440}
+              formatter={(v) => Number(v.toFixed(1)).toLocaleString()}
+            />{' '}
+            <span className="text-xs font-normal text-[#737B75]">mins</span>
           </div>
           <p className="text-[11px] text-[#737B75] mt-1.5 leading-snug">
             {voiceUsageData.totalCalls} calls • {formatCost(voiceUsageData.totalVoiceCost)}
@@ -586,7 +604,7 @@ export default function Costs() {
         </div>
 
         {/* C. Total LLM Usage */}
-        <div className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-xs">
+        <div className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-xs" style={staggerStyle(160, 250)}>
           <div className="flex items-center justify-between mb-2">
             <span className="text-[11px] font-semibold text-[#737B75] uppercase tracking-wider">
               Total LLM Usage
@@ -596,7 +614,13 @@ export default function Costs() {
             </div>
           </div>
           <div className="text-2xl font-bold font-mono text-[#171C19] tracking-tight">
-            {(llmUsageData.totalTokens / 1000000).toFixed(2)}M <span className="text-xs font-normal text-[#737B75]">tokens</span>
+            <AnimatedNumber
+              value={llmUsageData.totalTokens / 1000000}
+              delay={175}
+              duration={440}
+              formatter={(v) => `${v.toFixed(2)}M`}
+            />{' '}
+            <span className="text-xs font-normal text-[#737B75]">tokens</span>
           </div>
           <p className="text-[11px] text-[#737B75] mt-1.5 leading-snug">
             {llmUsageData.totalRequests.toLocaleString()} requests • {formatCost(llmUsageData.totalCost)}
@@ -604,7 +628,7 @@ export default function Costs() {
         </div>
 
         {/* D. WhatsApp Usage */}
-        <div className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-xs">
+        <div className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-xs" style={staggerStyle(205, 250)}>
           <div className="flex items-center justify-between mb-2">
             <span className="text-[11px] font-semibold text-[#737B75] uppercase tracking-wider">
               WhatsApp Usage
@@ -614,7 +638,8 @@ export default function Costs() {
             </div>
           </div>
           <div className="text-2xl font-bold font-mono text-[#171C19] tracking-tight">
-            {whatsappUsageData.totalMessages.toLocaleString()} <span className="text-xs font-normal text-[#737B75]">msgs</span>
+            <AnimatedNumber value={whatsappUsageData.totalMessages} delay={220} duration={440} />{' '}
+            <span className="text-xs font-normal text-[#737B75]">msgs</span>
           </div>
           <p className="text-[11px] text-[#737B75] mt-1.5 leading-snug">
             {whatsappUsageData.sent} sent • {formatCost(whatsappUsageData.totalCost)}
@@ -622,7 +647,7 @@ export default function Costs() {
         </div>
 
         {/* E. Automation Operations */}
-        <div className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-xs">
+        <div className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-xs" style={staggerStyle(250, 250)}>
           <div className="flex items-center justify-between mb-2">
             <span className="text-[11px] font-semibold text-[#737B75] uppercase tracking-wider">
               Automation Operations
@@ -632,16 +657,17 @@ export default function Costs() {
             </div>
           </div>
           <div className="text-2xl font-bold font-mono text-[#171C19] tracking-tight">
-            {automationUsageData.totalOps.toLocaleString()} <span className="text-xs font-normal text-[#737B75]">ops</span>
+            <AnimatedNumber value={automationUsageData.totalOps} delay={265} duration={440} />{' '}
+            <span className="text-xs font-normal text-[#737B75]">ops</span>
           </div>
           <p className="text-[11px] text-[#737B75] mt-1.5 leading-snug">
-            Make.com runs • {formatCost(automationUsageData.totalCost)}
+            Workflow runs • {formatCost(automationUsageData.totalCost)}
           </p>
         </div>
       </div>
 
       {/* ─── 4. Monthly Operational Cost History Chart ─── */}
-      <div className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-xs space-y-4">
+      <div className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-xs space-y-4" style={staggerStyle(275, 260)}>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#EDF0ED]">
           <div>
             <h3 className="text-sm font-semibold text-[#171C19]">
@@ -710,7 +736,10 @@ export default function Costs() {
       {/* ─── 5. Cost by Category Breakdown ─── */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Category Share Donut */}
-        <div className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-xs flex flex-col justify-between">
+        <div
+          className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-xs flex flex-col justify-between"
+          style={staggerStyle(330, 260)}
+        >
           <div>
             <div className="flex items-center justify-between pb-3 border-b border-[#EDF0ED]">
               <h3 className="text-sm font-semibold text-[#171C19]">Cost by Category</h3>
@@ -730,6 +759,7 @@ export default function Costs() {
                     paddingAngle={3}
                     dataKey="amountUSD"
                     nameKey="name"
+                    animationDuration={460}
                   >
                     {categoryBreakdown.map((entry, index) => (
                       <Cell key={`cell-${index}`} fill={entry.color} />
@@ -752,16 +782,19 @@ export default function Costs() {
           <div className="space-y-1.5 text-xs pt-2 border-t border-[#EDF0ED]">
             <div className="flex justify-between text-[#737B75] font-medium text-[11px]">
               <span>Period Total</span>
-              <span className="font-mono text-[#171C19] font-bold">{formatCost(totalOperationalCostUSD)}</span>
+              <span className="font-mono text-[#171C19] font-bold">
+                <AnimatedNumber value={totalOperationalCostUSD} delay={360} duration={460} formatter={formatCost} />
+              </span>
             </div>
           </div>
         </div>
 
         {/* Detailed Category Cards (2 cols) */}
         <div className="lg:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3">
-          {categoryBreakdown.map(cat => (
+          {categoryBreakdown.map((cat, idx) => (
             <div
               key={cat.name}
+              style={staggerStyle(350 + idx * 42, 240)}
               className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-xs flex flex-col justify-between hover:border-[#D0D7D0] transition-colors"
             >
               <div>
@@ -770,7 +803,9 @@ export default function Costs() {
                     <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: cat.color }} />
                     <span className="text-xs font-semibold text-[#171C19]">{cat.name}</span>
                   </div>
-                  <span className="text-xs font-mono font-bold text-[#171C19]">{cat.amountFormatted}</span>
+                  <span className="text-xs font-mono font-bold text-[#171C19]">
+                    <AnimatedNumber value={cat.amountUSD} delay={365 + idx * 42} duration={420} formatter={formatCost} />
+                  </span>
                 </div>
                 <p className="text-[11px] text-[#737B75] leading-relaxed mb-3">
                   {cat.description}
@@ -780,7 +815,14 @@ export default function Costs() {
               <div>
                 <div className="flex justify-between items-center text-[10px] text-[#737B75] mb-1 font-medium">
                   <span>Usage: {cat.usageLabel}</span>
-                  <span className="font-mono">{cat.percentage}%</span>
+                  <span className="font-mono">
+                    <AnimatedNumber
+                      value={cat.percentage}
+                      delay={365 + idx * 42}
+                      duration={420}
+                      formatter={(v) => `${v.toFixed(1)}%`}
+                    />
+                  </span>
                 </div>
                 <div className="h-1.5 w-full bg-[#F5F6F4] rounded-full overflow-hidden">
                   <div
@@ -795,7 +837,7 @@ export default function Costs() {
       </div>
 
       {/* ─── 6, 7, 8. Technical Deep-Dive Usage Sections ─── */}
-      <div className="bg-white rounded-xl border border-[#E8ECE8] shadow-xs overflow-hidden">
+      <div className="bg-white rounded-xl border border-[#E8ECE8] shadow-xs overflow-hidden" style={staggerStyle(440, 260)}>
         {/* Navigation Tabs */}
         <div className="flex border-b border-[#EDF0ED] px-4 pt-3 gap-6 overflow-x-auto bg-[#FAFAFA]">
           <button
@@ -852,7 +894,7 @@ export default function Costs() {
           </button>
         </div>
 
-        <div className="p-5">
+        <div key={activeTab} className="p-5" style={staggerStyle(40, 220)}>
           {/* TAB: Telemetry Overview */}
           {activeTab === 'overview' && (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
@@ -876,7 +918,7 @@ export default function Costs() {
                   <span>Multi-Model LLM Token Inferences</span>
                 </div>
                 <p className="text-[#737B75] leading-relaxed">
-                  {(llmUsageData.totalTokens / 1000000).toFixed(2)}M tokens consumed across {llmUsageData.totalRequests.toLocaleString()} requests. Models deployed include OpenAI GPT-4o for deep extraction, Google Gemini for calendar intent, and Groq for ultra-low latency routing.
+                  {(llmUsageData.totalTokens / 1000000).toFixed(2)}M tokens consumed across {llmUsageData.totalRequests.toLocaleString()} requests. Models deployed include high-reasoning LLM providers for deep extraction, multimodal inference for calendar intent, and low-latency routing engines.
                 </p>
                 <div className="pt-2 text-[11px] font-mono text-[#171C19] font-medium flex justify-between border-t border-[#E8ECE8]">
                   <span>Total LLM Cost:</span>
@@ -890,7 +932,7 @@ export default function Costs() {
                   <span>WhatsApp Business & Automation</span>
                 </div>
                 <p className="text-[#737B75] leading-relaxed">
-                  {whatsappUsageData.totalMessages.toLocaleString()} WhatsApp messages ({formatCost(whatsappUsageData.totalCost)}) combined with {automationUsageData.totalOps.toLocaleString()} Make.com workflow operations ({formatCost(automationUsageData.totalCost)}) running 24/7 client communication.
+                  {whatsappUsageData.totalMessages.toLocaleString()} WhatsApp messages ({formatCost(whatsappUsageData.totalCost)}) combined with {automationUsageData.totalOps.toLocaleString()} workflow automation operations ({formatCost(automationUsageData.totalCost)}) running 24/7 client communication.
                 </p>
                 <div className="pt-2 text-[11px] font-mono text-[#171C19] font-medium flex justify-between border-t border-[#E8ECE8]">
                   <span>Messaging & Automation:</span>
@@ -906,7 +948,7 @@ export default function Costs() {
               <div className="p-4 rounded-xl bg-blue-50/40 border border-blue-100 flex items-start gap-3">
                 <Info size={16} className="text-[#4778A8] flex-shrink-0 mt-0.5" />
                 <p className="text-xs text-[#203a54] leading-relaxed">
-                  <strong>Clear Cost Accounting:</strong> Telephony charges represent carrier network connectivity (Telnyx SIP trunking & phone numbers), while AI Voice Agent charges represent conversational AI processing & speech synthesis (Vapi). Expenses are tracked separately without double-counting.
+                  <strong>Clear Cost Accounting:</strong> Telephony charges represent carrier network connectivity (Number Provider SIP trunking & phone numbers), while AI Voice Agent charges represent conversational AI processing & speech synthesis (Voice Provider). Expenses are tracked separately without double-counting.
                 </p>
               </div>
 
@@ -940,7 +982,7 @@ export default function Costs() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
                 <div className="p-4 border border-[#E8ECE8] rounded-xl bg-[#FAFAFA] space-y-2">
                   <div className="flex justify-between items-center text-xs">
-                    <span className="font-semibold text-[#171C19]">1. Carrier Telephony (Telnyx)</span>
+                    <span className="font-semibold text-[#171C19]">1. Carrier Telephony (Number Provider)</span>
                     <span className="font-mono font-bold text-[#087F5B]">{formatCost(voiceUsageData.telephonyCost)}</span>
                   </div>
                   <p className="text-[11px] text-[#737B75]">
@@ -949,7 +991,7 @@ export default function Costs() {
                 </div>
                 <div className="p-4 border border-[#E8ECE8] rounded-xl bg-[#FAFAFA] space-y-2">
                   <div className="flex justify-between items-center text-xs">
-                    <span className="font-semibold text-[#171C19]">2. AI Voice Agent Platform (Vapi)</span>
+                    <span className="font-semibold text-[#171C19]">2. AI Voice Agent Platform (Voice Provider)</span>
                     <span className="font-mono font-bold text-[#087F5B]">{formatCost(voiceUsageData.aiVoiceCost)}</span>
                   </div>
                   <p className="text-[11px] text-[#737B75]">
@@ -993,7 +1035,7 @@ export default function Costs() {
                     ) : (
                       llmUsageData.models.map(row => (
                         <tr key={`${row.provider}-${row.model}`} className="hover:bg-[#F5F6F4]/50 transition-colors">
-                          <td className="py-2.5 px-4 font-semibold text-[#171C19]">{row.provider}</td>
+                          <td className="py-2.5 px-4 font-semibold text-[#171C19]">{formatProviderLabel(row.provider)}</td>
                           <td className="py-2.5 px-4 font-mono text-[#087F5B] font-medium">{row.model}</td>
                           <td className="py-2.5 px-4 font-mono text-right text-[#737B75]">{row.requests.toLocaleString()}</td>
                           <td className="py-2.5 px-4 font-mono text-right text-[#737B75]">{row.inputTokens.toLocaleString()}</td>
@@ -1064,7 +1106,7 @@ export default function Costs() {
       </div>
 
       {/* ─── 9. Infrastructure Billing & Usage Records Ledger ─── */}
-      <div className="bg-white rounded-xl border border-[#E8ECE8] shadow-xs overflow-hidden">
+      <div className="bg-white rounded-xl border border-[#E8ECE8] shadow-xs overflow-hidden" style={staggerStyle(490, 260)}>
         {/* Table Title & Search/Filter Controls */}
         <div className="p-4 border-b border-[#EDF0ED] space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
@@ -1107,7 +1149,7 @@ export default function Costs() {
               >
                 <option value="all">All Providers ({uniqueProviders.length})</option>
                 {uniqueProviders.map(p => (
-                  <option key={p} value={p}>{p}</option>
+                  <option key={p} value={p}>{formatProviderLabel(p)}</option>
                 ))}
               </select>
             </div>
@@ -1183,7 +1225,7 @@ export default function Costs() {
                   </td>
                 </tr>
               ) : (
-                filteredLedger.map(item => {
+                filteredLedger.map((item, idx) => {
                   const unitLower = (item.usageUnit || '').toLowerCase();
                   const isVoiceCat = item.category === 'Voice & Telephony' || item.category === 'AI Voice Agent';
                   const durationMin =
@@ -1201,11 +1243,15 @@ export default function Costs() {
                       : 'Flagged for cost review');
 
                   return (
-                    <tr key={item.id} className="hover:bg-[#F5F6F4]/60 transition-colors">
+                    <tr
+                      key={item.id}
+                      style={rowStaggerStyle(idx, 520, 22, 12, 220)}
+                      className="hover:bg-[#F5F6F4]/60 transition-colors"
+                    >
                       {/* Provider */}
                       <td className="py-3 px-4">
                         <span className="font-semibold text-[#171C19] text-xs block">
-                          {item.provider}
+                          {formatProviderLabel(item.provider)}
                         </span>
                         {item.modelName && (
                           <span className="text-[10px] text-[#087F5B] font-mono block">

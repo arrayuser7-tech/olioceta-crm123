@@ -7,6 +7,8 @@ import {
   Toast,
   EmptyState,
 } from '@/components/ui';
+import { Spinner, IndeterminateBar, SkeletonLines } from '@/components/ui/xevrion-loader-set';
+import { AnimatedNumber, staggerStyle, rowStaggerStyle } from '@/components/AnimatedNumber';
 import {
   Phone,
   PhoneIncoming,
@@ -24,7 +26,6 @@ import {
   TrendingUp,
   Volume2,
   ExternalLink,
-  Loader2,
 } from 'lucide-react';
 import type { Call, CallOutcome } from '@/types';
 import { playSound } from '@/services/audio/AudioManager';
@@ -164,11 +165,11 @@ export default function Calls() {
       }
       // Search filter
       if (searchQuery.trim()) {
-        const query = searchQuery.toLowerCase();
-        const matchCustomer = call.customerName.toLowerCase().includes(query);
-        const matchPhone = call.phoneNumber.includes(query);
-        const matchAgent = call.aiAgent.toLowerCase().includes(query);
-        const matchSummary = call.aiSummary?.toLowerCase().includes(query) ?? false;
+        const query = searchQuery.trim().toLowerCase();
+        const matchCustomer = (call.customerName || '').toLowerCase().includes(query);
+        const matchPhone = (call.phoneNumber || '').toLowerCase().includes(query);
+        const matchAgent = (call.aiAgent || '').toLowerCase().includes(query);
+        const matchSummary = (call.aiSummary || '').toLowerCase().includes(query);
         if (!matchCustomer && !matchPhone && !matchAgent && !matchSummary) {
           return false;
         }
@@ -188,7 +189,7 @@ export default function Calls() {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div>
+      <div style={staggerStyle(0, 260)}>
         <h2 className="text-xl font-semibold text-surface-900 tracking-tight">Calls</h2>
         <p className="text-sm text-surface-500 mt-0.5">
           AI telephony operations: inspect recordings, real-time transcripts, duration, and qualification outcomes
@@ -197,14 +198,14 @@ export default function Calls() {
 
       {/* Telephony KPI Metrics Bar */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
-        <div className="bg-white p-3.5 rounded-2xl border border-surface-200/70 shadow-xs">
+        <div className="bg-white p-3.5 rounded-2xl border border-surface-200/70 shadow-xs" style={staggerStyle(70, 250)}>
           <div className="flex items-center justify-between text-surface-500 text-xs font-medium">
             <span>Total Calls</span>
             <Phone size={14} className="text-surface-400" />
           </div>
           <div className="mt-2 flex items-baseline gap-2">
             <span className="text-2xl font-bold tracking-tight text-surface-900 font-mono">
-              {stats.total}
+              <AnimatedNumber value={stats.total} delay={85} duration={400} />
             </span>
             <span className="text-[11px] text-surface-500 font-mono">
               ({stats.inboundCount} in / {stats.outboundCount} out)
@@ -212,20 +213,25 @@ export default function Calls() {
           </div>
         </div>
 
-        <div className="bg-white p-3.5 rounded-2xl border border-surface-200/70 shadow-xs">
+        <div className="bg-white p-3.5 rounded-2xl border border-surface-200/70 shadow-xs" style={staggerStyle(115, 250)}>
           <div className="flex items-center justify-between text-surface-500 text-xs font-medium">
             <span>Answered Rate</span>
             <CheckCircle2 size={14} className="text-[#087F5B]" />
           </div>
           <div className="mt-2 flex items-baseline gap-2">
             <span className="text-2xl font-bold tracking-tight text-surface-900 font-mono">
-              {stats.answeredRate}%
+              <AnimatedNumber
+                value={stats.answeredRate}
+                delay={130}
+                duration={420}
+                formatter={(v) => `${Math.round(v)}%`}
+              />
             </span>
             <span className="text-[11px] text-[#087F5B] font-medium">High reach</span>
           </div>
         </div>
 
-        <div className="bg-white p-3.5 rounded-2xl border border-surface-200/70 shadow-xs">
+        <div className="bg-white p-3.5 rounded-2xl border border-surface-200/70 shadow-xs" style={staggerStyle(160, 250)}>
           <div className="flex items-center justify-between text-surface-500 text-xs font-medium">
             <span>Avg Call Duration</span>
             <Clock size={14} className="text-surface-400" />
@@ -238,14 +244,19 @@ export default function Calls() {
           </div>
         </div>
 
-        <div className="bg-white p-3.5 rounded-2xl border border-surface-200/70 shadow-xs">
+        <div className="bg-white p-3.5 rounded-2xl border border-surface-200/70 shadow-xs" style={staggerStyle(205, 250)}>
           <div className="flex items-center justify-between text-surface-500 text-xs font-medium">
             <span>Telephony Cost</span>
             <DollarSign size={14} className="text-surface-400" />
           </div>
           <div className="mt-2 flex items-baseline gap-2">
             <span className="text-2xl font-bold tracking-tight text-surface-900 font-mono">
-              ${stats.totalCost.toFixed(2)}
+              <AnimatedNumber
+                value={stats.totalCost}
+                delay={220}
+                duration={460}
+                formatter={(v) => `$${v.toFixed(2)}`}
+              />
             </span>
             <span className="text-[11px] text-surface-500 font-mono">
               ~${(stats.totalCost / (stats.total || 1)).toFixed(2)}/call
@@ -253,14 +264,14 @@ export default function Calls() {
           </div>
         </div>
 
-        <div className="col-span-2 sm:col-span-1 bg-white p-3.5 rounded-2xl border border-surface-200/70 shadow-xs">
+        <div className="col-span-2 sm:col-span-1 bg-white p-3.5 rounded-2xl border border-surface-200/70 shadow-xs" style={staggerStyle(250, 250)}>
           <div className="flex items-center justify-between text-surface-500 text-xs font-medium">
             <span>AI Voice Engine</span>
             <Sparkles size={14} className="text-[#087F5B]" />
           </div>
           <div className="mt-2 flex items-baseline gap-2">
             <span className="text-sm font-semibold text-surface-800">
-              Vapi + Telnyx
+              Voice + Number Provider
             </span>
             <span className="text-[10px] bg-[#EAF5EF] text-[#087F5B] font-medium px-1.5 py-0.5 rounded">
               Active
@@ -270,7 +281,10 @@ export default function Calls() {
       </div>
 
       {/* Filter and Search Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-3 rounded-2xl border border-surface-200/70 shadow-xs">
+      <div
+        className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-3 rounded-2xl border border-surface-200/70 shadow-xs"
+        style={staggerStyle(270, 250)}
+      >
         <div className="flex flex-wrap items-center gap-2">
           {/* Direction Pill Selector */}
           <div className="inline-flex bg-surface-100 p-0.5 rounded-xl border border-surface-200/60 text-xs font-medium">
@@ -350,8 +364,15 @@ export default function Calls() {
       </div>
 
       {/* Voice Calls Table */}
-      <div className="card !p-0 overflow-hidden shadow-xs border border-surface-200/70">
-        {filteredCalls.length === 0 ? (
+      <div
+        className="card !p-0 overflow-hidden shadow-xs border border-surface-200/70"
+        style={staggerStyle(315, 260)}
+      >
+        {state.isLoading && filteredCalls.length === 0 ? (
+          <div className="p-6">
+            <SkeletonLines label="Loading call logs" lines={4} widths={["w-1/2", "w-full", "w-5/6", "w-3/4"]} />
+          </div>
+        ) : filteredCalls.length === 0 ? (
           <EmptyState
             icon={<Phone size={36} className="text-surface-400" />}
             title="No call logs match filter"
@@ -373,12 +394,13 @@ export default function Calls() {
                 </tr>
               </thead>
               <tbody>
-                {filteredCalls.map(call => {
+                {filteredCalls.map((call, idx) => {
                   const isAnswered = call.outcome === 'answered';
                   return (
                     <tr
                       key={call.id}
                       onClick={() => setSelectedCall(call)}
+                      style={rowStaggerStyle(idx, 355, 24, 12, 220)}
                       className={`hover:bg-[#EAF5EF]/30 transition-colors cursor-pointer ${
                         !isAnswered ? 'opacity-85' : ''
                       }`}
@@ -545,7 +567,7 @@ export default function Calls() {
                       aria-label={isPlayingRecording ? 'Pause recording' : 'Play recording'}
                     >
                       {audioLoading ? (
-                        <Loader2 size={18} className="animate-spin" />
+                        <Spinner sizeClassName="size-[18px]" className="text-white" label="Loading audio recording" doneLabel="Audio ready" />
                       ) : isPlayingRecording ? (
                         <Pause size={18} />
                       ) : (
@@ -596,6 +618,13 @@ export default function Calls() {
                     </a>
                   </div>
                 </div>
+
+                {audioLoading && (
+                  <IndeterminateBar
+                    label="Buffering call recording"
+                    className="max-w-none h-1 bg-white/15 text-[#12B886]"
+                  />
+                )}
 
                 {audioError && (
                   <div className="flex items-center gap-2 text-[11px] text-amber-300 bg-amber-950/50 border border-amber-700/40 rounded-lg px-3 py-2">

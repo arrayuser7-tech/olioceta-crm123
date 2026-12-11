@@ -276,6 +276,7 @@ Required: `name`, `phone`.
 
 **Valid Values:**
 - `source`: `"meta_ads"`, `"google_ads"`, `"website"`, `"direct_call"`, `"whatsapp"`, `"manual"`, `"referral"`
+- `status`: `"new"` (within 24h), `"regular"` (outside 24h), `"booked"`, `"cancelled"`, `"dealed"`, `"won"`, `"lost"`
 - `temperature`: `"hot"`, `"warm"`, `"cold"`
 - `urgency`: `"high"`, `"medium"`, `"low"`
 - `pipelineStage`: `"leads"`, `"contacted"`, `"responded"`, `"follow_up"`, `"meeting_booked"`, `"deal_won"`
