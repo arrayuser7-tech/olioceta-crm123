@@ -1,6 +1,7 @@
-import React, { useState, useMemo, useEffect } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import React, { useState, useMemo } from 'react';
+import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useCRM } from '@/context/CRMContext';
+import { DEALS_TABS, buildTabUrl, resolveTabWithFallback } from '@/utils/tabRouting';
 import {
   StatusBadge,
   TabGroup,
@@ -23,6 +24,10 @@ import {
   RotateCcw,
   Filter,
   X,
+  Search,
+  UserPlus,
+  Phone,
+  Calendar,
 } from 'lucide-react';
 import type { Deal, DealStatus } from '@/types';
 import {
@@ -34,25 +39,26 @@ import {
 } from '@/utils/crmCalculations';
 import { playSound } from '@/services/audio/AudioManager';
 import { useReactiveNow, filterDealsByPeriod, filterLeadsByPeriod, getDateRange } from '@/utils/dateFilters';
+import {
+  findMatchingLead,
+  resolveDealPhone,
+  doesAppointmentBelongToLead,
+} from '@/utils/entityMatching';
 
 export default function Deals() {
   const { state, dispatch } = useCRM();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const { tab: routeTab } = useParams<{ tab?: string }>();
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const statusParam = searchParams.get('status');
   const periodParam = searchParams.get('period');
 
-  const [activeTab, setActiveTab] = useState<string>(() => {
-    if (statusParam && ['all', 'pending', 'won', 'lost'].includes(statusParam)) {
-      return statusParam;
-    }
-    return 'pending';
-  });
-
-  useEffect(() => {
-    if (statusParam && ['all', 'pending', 'won', 'lost'].includes(statusParam)) {
-      setActiveTab(statusParam);
-    }
-  }, [statusParam]);
+  const { activeTab, isInvalidRouteTab } = resolveTabWithFallback(
+    DEALS_TABS,
+    'pending',
+    routeTab,
+    statusParam,
+  );
 
   const [selectedDeal, setSelectedDeal] = useState<Deal | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -65,8 +71,13 @@ export default function Deals() {
 
   // Create Deal Modal state
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+  const [dealCustomerMode, setDealCustomerMode] = useState<'existing' | 'new'>('existing');
+  const [dealLeadSearch, setDealLeadSearch] = useState('');
   const [newCustomerName, setNewCustomerName] = useState('');
+  const [newCustomerPhone, setNewCustomerPhone] = useState('');
+  const [newCustomerEmail, setNewCustomerEmail] = useState('');
   const [newSelectedLeadId, setNewSelectedLeadId] = useState('');
+  const [newSelectedAppointmentId, setNewSelectedAppointmentId] = useState('');
   const [newStatus, setNewStatus] = useState<DealStatus>('won');
   const [newValueInput, setNewValueInput] = useState<number>(1000);
   const [newAiSummary, setNewAiSummary] = useState('');
@@ -104,6 +115,29 @@ export default function Deals() {
     if (activeTab === 'all') return periodScopedDeals;
     return periodScopedDeals.filter(d => d.status === activeTab);
   }, [periodScopedDeals, activeTab]);
+
+  const matchingLeadsForDeal = useMemo(() => {
+    const activeLeads = state.leads.filter(l => !l.isDeleted);
+    const q = dealLeadSearch.trim().toLowerCase();
+    if (!q) return activeLeads.slice(0, 8);
+    return activeLeads.filter(l =>
+      (l.name || '').toLowerCase().includes(q) ||
+      (l.phone || '').toLowerCase().includes(q) ||
+      (l.email || '').toLowerCase().includes(q)
+    );
+  }, [state.leads, dealLeadSearch]);
+
+  const selectedExistingLead = useMemo(
+    () => state.leads.find(l => !l.isDeleted && l.id === newSelectedLeadId) || null,
+    [state.leads, newSelectedLeadId]
+  );
+
+  const selectedLeadAppointments = useMemo(() => {
+    if (!selectedExistingLead) return [];
+    return state.appointments.filter(
+      a => !a.isDeleted && doesAppointmentBelongToLead(a, selectedExistingLead)
+    );
+  }, [state.appointments, selectedExistingLead]);
 
   const handleOpenDeal = (deal: Deal) => {
     setSelectedDeal(deal);
@@ -190,24 +224,62 @@ export default function Deals() {
     setToastMessage(`Follow-up scheduled for ${followUpDateInput}`);
   };
 
-  // Create New Deal
+  // Create New Deal (Strict Name + Phone / verified Lead & Meeting linking — never name-only)
   const handleCreateDealSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newCustomerName.trim()) {
-      playSound('notifications.actionUnavailable');
-      return;
-    }
 
-    const matchedLead = state.leads.find(l => l.id === newSelectedLeadId) ||
-      state.leads.find(l => (l.name || '').toLowerCase() === newCustomerName.trim().toLowerCase());
+    let resolvedLeadId = '';
+    let resolvedAppointmentId: string | undefined = undefined;
+    let customerName = '';
+    let customerPhone = '';
+
+    if (dealCustomerMode === 'existing') {
+      if (!selectedExistingLead) {
+        playSound('notifications.actionUnavailable');
+        setToastMessage('Please select an existing lead or choose "Create New Customer".');
+        return;
+      }
+      resolvedLeadId = selectedExistingLead.id;
+      customerName = selectedExistingLead.name;
+      customerPhone = selectedExistingLead.phone || '';
+      if (newSelectedAppointmentId) {
+        resolvedAppointmentId = newSelectedAppointmentId;
+      } else if (selectedLeadAppointments.length > 0) {
+        resolvedAppointmentId = selectedLeadAppointments[0].id;
+      }
+    } else {
+      if (!newCustomerName.trim() || !newCustomerPhone.trim()) {
+        playSound('notifications.actionUnavailable');
+        setToastMessage('Full Name and Phone Number are required so deals connect accurately.');
+        return;
+      }
+      const cleanName = newCustomerName.trim();
+      const cleanPhone = newCustomerPhone.trim();
+      const matchedLead = findMatchingLead(state.leads, { name: cleanName, phone: cleanPhone });
+      if (matchedLead) {
+        resolvedLeadId = matchedLead.id;
+        customerName = matchedLead.name;
+        customerPhone = matchedLead.phone || cleanPhone;
+        const linkedApt = state.appointments.find(
+          a => !a.isDeleted && doesAppointmentBelongToLead(a, matchedLead)
+        );
+        if (linkedApt) resolvedAppointmentId = linkedApt.id;
+      } else {
+        // Leave leadId empty so backend atomically creates & returns the new Lead for this Name + Phone
+        customerName = cleanName;
+        customerPhone = cleanPhone;
+      }
+    }
 
     const isWon = newStatus === 'won';
     const val = Number(newValueInput) || 0;
 
     const createdDeal: Deal = {
       id: `deal-${Date.now()}`,
-      leadId: matchedLead?.id || `lead-${Date.now()}`,
-      customerName: newCustomerName.trim(),
+      leadId: resolvedLeadId,
+      appointmentId: resolvedAppointmentId,
+      customerName,
+      customerPhone: customerPhone || undefined,
       status: newStatus,
       contractValue: isWon ? val : 0,
       potentialValue: isWon ? 0 : val,
@@ -219,14 +291,22 @@ export default function Deals() {
     dispatch({ type: 'ADD_DEAL', deal: createdDeal });
     playSound(isWon ? 'pipeline.dealWon' : 'pipeline.dealCreated');
     setIsCreateModalOpen(false);
+    setDealLeadSearch('');
     setNewCustomerName('');
+    setNewCustomerPhone('');
+    setNewCustomerEmail('');
     setNewSelectedLeadId('');
+    setNewSelectedAppointmentId('');
     setNewValueInput(1000);
     setNewAiSummary('');
     setToastMessage(
       `New deal created for ${createdDeal.customerName} (${createdDeal.status === 'won' ? fmt(createdDeal.contractValue) : createdDeal.status})`
     );
   };
+
+  if (isInvalidRouteTab) {
+    return <Navigate to={buildTabUrl('/deals', 'pending', searchParams, ['status'])} replace />;
+  }
 
   return (
     <div className="space-y-6">
@@ -240,8 +320,13 @@ export default function Deals() {
         </div>
         <button
           onClick={() => {
+            setDealCustomerMode('existing');
+            setDealLeadSearch('');
             setNewCustomerName('');
+            setNewCustomerPhone('');
+            setNewCustomerEmail('');
             setNewSelectedLeadId('');
+            setNewSelectedAppointmentId('');
             setNewStatus('won');
             setNewValueInput(1000);
             setNewAiSummary('');
@@ -303,8 +388,7 @@ export default function Deals() {
           <button
             onClick={() => {
               playSound('interface.buttonSecondary');
-              setSearchParams({}, { replace: true });
-              setActiveTab('all');
+              navigate('/deals/all', { replace: true });
             }}
             className="text-xs font-semibold text-[#087F5B] hover:text-[#075C46] underline flex items-center gap-1 cursor-pointer"
           >
@@ -322,16 +406,8 @@ export default function Deals() {
         <TabGroup
           tabs={tabs}
           activeTab={activeTab}
-          onChange={(key) => {
-            setActiveTab(key);
-            const next = new URLSearchParams(searchParams);
-            if (key === 'all') {
-              next.delete('status');
-            } else {
-              next.set('status', key);
-            }
-            setSearchParams(next, { replace: true });
-          }}
+          onChange={() => {}}
+          getTabHref={(key) => buildTabUrl('/deals', key, searchParams, ['status'])}
         />
         <div className="text-xs text-surface-500 px-2">
           {pendingCount > 0 && (
@@ -372,6 +448,7 @@ export default function Deals() {
                 {filteredDeals.map((deal, idx) => {
                   const isPending = deal.status === 'pending';
                   const isWon = deal.status === 'won';
+                  const dealPhone = resolveDealPhone(deal, state.leads, state.appointments);
                   return (
                     <tr
                       key={deal.id}
@@ -394,6 +471,11 @@ export default function Deals() {
                             <span className="font-semibold text-surface-900 text-sm block">
                               {deal.customerName}
                             </span>
+                            {dealPhone && (
+                              <span className="text-[11px] text-surface-500 font-mono block">
+                                {dealPhone}
+                              </span>
+                            )}
                             {deal.followUpDate && (
                               <span className="text-[11px] text-surface-400">
                                 Follow-up: {deal.followUpDate}
@@ -511,26 +593,58 @@ export default function Deals() {
                 <span className="text-xs font-semibold text-surface-500 uppercase tracking-wider block">
                   Associated Records
                 </span>
-                <div className="space-y-1.5 text-xs text-surface-700">
-                  <div className="flex justify-between py-1 border-b border-surface-100">
-                    <span className="text-surface-500">Lead Record:</span>
-                    <span className="font-medium text-surface-900">{selectedDeal.customerName}</span>
-                  </div>
-                  <div className="flex justify-between py-1 border-b border-surface-100">
-                    <span className="text-surface-500">Deal Record ID:</span>
-                    <span className="font-mono text-surface-800">{selectedDeal.id}</span>
-                  </div>
-                  <div className="flex justify-between py-1">
-                    <span className="text-surface-500">Created Date:</span>
-                    <span>{selectedDeal.createdDate}</span>
-                  </div>
-                  {selectedDeal.closedDate && (
-                    <div className="flex justify-between py-1 border-t border-surface-100">
-                      <span className="text-surface-500">Closed Date:</span>
-                      <span className="font-medium">{selectedDeal.closedDate}</span>
+                {(() => {
+                  const matchedLead = findMatchingLead(state.leads, {
+                    leadId: selectedDeal.leadId,
+                    name: selectedDeal.customerName,
+                    phone: selectedDeal.customerPhone,
+                  });
+                  const dealPhone = resolveDealPhone(selectedDeal, state.leads, state.appointments);
+                  const linkedApt = selectedDeal.appointmentId
+                    ? state.appointments.find(a => a.id === selectedDeal.appointmentId && !a.isDeleted)
+                    : matchedLead
+                    ? state.appointments.find(a => !a.isDeleted && doesAppointmentBelongToLead(a, matchedLead))
+                    : undefined;
+
+                  return (
+                    <div className="space-y-1.5 text-xs text-surface-700">
+                      <div className="flex justify-between py-1 border-b border-surface-100">
+                        <span className="text-surface-500">Customer Name:</span>
+                        <span className="font-medium text-surface-900">{matchedLead?.name || selectedDeal.customerName}</span>
+                      </div>
+                      <div className="flex justify-between py-1 border-b border-surface-100">
+                        <span className="text-surface-500">Phone Number:</span>
+                        <span className="font-mono font-medium text-surface-900 flex items-center gap-1">
+                          <Phone size={11} className="text-primary-600" />
+                          {dealPhone || 'No phone linked'}
+                        </span>
+                      </div>
+                      {linkedApt && (
+                        <div className="flex justify-between py-1 border-b border-surface-100">
+                          <span className="text-surface-500">Linked Meeting:</span>
+                          <span className="font-medium text-surface-800 flex items-center gap-1">
+                            <Calendar size={11} className="text-primary-600" />
+                            {linkedApt.type} ({linkedApt.date})
+                          </span>
+                        </div>
+                      )}
+                      <div className="flex justify-between py-1 border-b border-surface-100">
+                        <span className="text-surface-500">Deal Record ID:</span>
+                        <span className="font-mono text-surface-800">{selectedDeal.id}</span>
+                      </div>
+                      <div className="flex justify-between py-1">
+                        <span className="text-surface-500">Created Date:</span>
+                        <span>{selectedDeal.createdDate}</span>
+                      </div>
+                      {selectedDeal.closedDate && (
+                        <div className="flex justify-between py-1 border-t border-surface-100">
+                          <span className="text-surface-500">Closed Date:</span>
+                          <span className="font-medium">{selectedDeal.closedDate}</span>
+                        </div>
+                      )}
                     </div>
-                  )}
-                </div>
+                  );
+                })()}
               </div>
             </div>
 
@@ -734,28 +848,157 @@ export default function Deals() {
           size="lg"
         >
           <form onSubmit={handleCreateDealSubmit} className="space-y-4">
-            <div>
-              <label className="text-xs font-semibold text-surface-700 block mb-1">
-                Customer / Patient Name *
-              </label>
-              <input
-                type="text"
-                required
-                placeholder="e.g. Michael Scott"
-                value={newCustomerName}
-                onChange={e => setNewCustomerName(e.target.value)}
-                list="lead-options"
-                className="input"
-              />
-              <datalist id="lead-options">
-                {state.leads.map(l => (
-                  <option key={l.id} value={l.name} />
-                ))}
-              </datalist>
-              <p className="text-[11px] text-surface-400 mt-1">
-                Select an existing lead or type a new customer name.
-              </p>
+            {/* Customer Selection Mode */}
+            <div className="p-3 rounded-xl bg-surface-50 border border-surface-200/70">
+              <span className="text-xs font-semibold text-surface-900 block mb-2">
+                Customer Assignment (Name + Phone Verified)
+              </span>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (dealCustomerMode !== 'existing') playSound('interface.tabSelect');
+                    setDealCustomerMode('existing');
+                  }}
+                  className={`py-2 px-3 rounded-lg text-xs font-medium border text-center transition-all cursor-pointer ${
+                    dealCustomerMode === 'existing'
+                      ? 'bg-white border-[#087F5B] text-[#075C46] font-semibold shadow-xs'
+                      : 'border-surface-200 text-surface-500 hover:bg-white'
+                  }`}
+                >
+                  Option 1: Select Existing Lead
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (dealCustomerMode !== 'new') playSound('interface.tabSelect');
+                    setDealCustomerMode('new');
+                  }}
+                  className={`py-2 px-3 rounded-lg text-xs font-medium border text-center transition-all cursor-pointer ${
+                    dealCustomerMode === 'new'
+                      ? 'bg-white border-[#087F5B] text-[#075C46] font-semibold shadow-xs'
+                      : 'border-surface-200 text-surface-500 hover:bg-white'
+                  }`}
+                >
+                  Option 2: Create New Customer
+                </button>
+              </div>
             </div>
+
+            {dealCustomerMode === 'existing' ? (
+              <div className="space-y-2.5">
+                <label className="text-xs font-medium text-surface-600 block">
+                  Search & Select Lead *
+                </label>
+                <div className="relative">
+                  <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-surface-400" />
+                  <input
+                    type="text"
+                    value={dealLeadSearch}
+                    onChange={e => setDealLeadSearch(e.target.value)}
+                    placeholder="Type name, phone or email..."
+                    className="input pl-9 text-xs"
+                  />
+                </div>
+                <div className="max-h-40 overflow-y-auto border border-surface-200 rounded-lg divide-y divide-surface-100 bg-white">
+                  {matchingLeadsForDeal.map(l => {
+                    const isSelected = newSelectedLeadId === l.id;
+                    return (
+                      <div
+                        key={l.id}
+                        onClick={() => {
+                          setNewSelectedLeadId(l.id);
+                          setNewSelectedAppointmentId('');
+                        }}
+                        className={`p-2.5 flex items-center justify-between text-xs cursor-pointer transition-colors ${
+                          isSelected ? 'bg-[#EAF5EF] font-semibold text-[#075C46]' : 'hover:bg-surface-50'
+                        }`}
+                      >
+                        <div>
+                          <span className="block text-surface-900">{l.name}</span>
+                          <span className="text-[11px] text-surface-500 font-mono">
+                            {[l.phone, l.email].filter(Boolean).join(' • ') || 'No contact info'}
+                          </span>
+                        </div>
+                        <StatusBadge status={l.status} />
+                      </div>
+                    );
+                  })}
+                  {matchingLeadsForDeal.length === 0 && (
+                    <div className="p-3 text-center text-xs text-surface-400">
+                      No matching leads found. Switch to "Create New Customer" to enter Name + Phone.
+                    </div>
+                  )}
+                </div>
+
+                {selectedExistingLead && selectedLeadAppointments.length > 0 && (
+                  <div>
+                    <label className="text-xs font-medium text-surface-600 block mb-1">
+                      Link Associated Meeting (Optional)
+                    </label>
+                    <select
+                      value={newSelectedAppointmentId}
+                      onChange={e => setNewSelectedAppointmentId(e.target.value)}
+                      className="input text-xs"
+                    >
+                      <option value="">Auto-link latest meeting ({selectedLeadAppointments[0].type} • {selectedLeadAppointments[0].date})</option>
+                      {selectedLeadAppointments.map(apt => (
+                        <option key={apt.id} value={apt.id}>
+                          {apt.type} — {apt.date} at {apt.time} ({apt.status})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-3 p-3.5 rounded-xl border border-[#087F5B]/30 bg-[#EAF5EF]/20">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-[#075C46]">
+                  <UserPlus size={14} />
+                  <span>New Customer Information (Both Name & Phone Required)</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-xs font-semibold text-surface-700 block mb-1">
+                      Customer / Patient Name *
+                    </label>
+                    <input
+                      type="text"
+                      required={dealCustomerMode === 'new'}
+                      placeholder="e.g. Michael Scott"
+                      value={newCustomerName}
+                      onChange={e => setNewCustomerName(e.target.value)}
+                      className="input text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-semibold text-surface-700 block mb-1">
+                      Phone Number *
+                    </label>
+                    <input
+                      type="tel"
+                      required={dealCustomerMode === 'new'}
+                      placeholder="+1 (555) 000-0000"
+                      value={newCustomerPhone}
+                      onChange={e => setNewCustomerPhone(e.target.value)}
+                      className="input text-xs"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-surface-600 block mb-1">
+                    Email Address (Optional)
+                  </label>
+                  <input
+                    type="email"
+                    placeholder="name@email.com"
+                    value={newCustomerEmail}
+                    onChange={e => setNewCustomerEmail(e.target.value)}
+                    className="input text-xs"
+                  />
+                </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>

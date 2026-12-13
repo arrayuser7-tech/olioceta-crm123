@@ -1,4 +1,5 @@
 import { useRef, useEffect, type ReactNode, type CSSProperties } from 'react';
+import { Link } from 'react-router-dom';
 import { X } from 'lucide-react';
 import { playSound } from '@/services/audio/AudioManager';
 
@@ -123,6 +124,7 @@ const statusColors: Record<string, string> = {
   pending: 'bg-[#FBF4E8] text-[#B7791F] border border-[#B7791F]/20',
   // Appointment
   upcoming: 'bg-[#EEF3F8] text-[#4778A8] border border-[#4778A8]/20',
+  rescheduled: 'bg-[#EEF3F8] text-[#2C6291] border border-[#2C6291]/25',
   completed: 'bg-[#EAF5EF] text-[#087F5B] border border-[#087F5B]/20',
   no_show: 'bg-[#FAEEEE] text-[#C44D4D] border border-[#C44D4D]/20',
   // Call
@@ -225,34 +227,64 @@ interface TabGroupProps {
   tabs: { key: string; label: string; count?: number }[];
   activeTab: string;
   onChange: (key: string) => void;
+  getTabHref?: (key: string) => string;
 }
 
-export function TabGroup({ tabs, activeTab, onChange }: TabGroupProps) {
+export function TabGroup({ tabs, activeTab, onChange, getTabHref }: TabGroupProps) {
   return (
     <div className="flex gap-1 p-1 bg-[#F5F6F4] border border-[#E8ECE8] rounded-xl overflow-x-auto">
-      {tabs.map(tab => (
-        <button
-          key={tab.key}
-          onClick={() => {
-            if (tab.key !== activeTab) {
-              playSound('interface.tabSelect');
-            }
-            onChange(tab.key);
-          }}
-          className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-all duration-150 cursor-pointer ${
-            activeTab === tab.key
-              ? 'bg-white text-[#171C19] shadow-[0_1px_2px_rgba(23,28,25,0.04)] border border-[#E8ECE8]'
-              : 'text-[#737B75] hover:text-[#171C19]'
-          }`}
-        >
-          {tab.label}
-          {tab.count !== undefined && (
-            <span className={`ml-1.5 text-[10px] font-mono px-1.5 py-0.2 rounded-full ${activeTab === tab.key ? 'bg-[#F5F6F4] text-[#171C19]' : 'text-[#9AA19B]'}`}>
-              {tab.count}
-            </span>
-          )}
-        </button>
-      ))}
+      {tabs.map(tab => {
+        const isActive = activeTab === tab.key;
+        const className = `inline-flex items-center px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-all duration-150 cursor-pointer ${
+          isActive
+            ? 'bg-white text-[#171C19] shadow-[0_1px_2px_rgba(23,28,25,0.04)] border border-[#E8ECE8]'
+            : 'text-[#737B75] hover:text-[#171C19]'
+        }`;
+        const content = (
+          <>
+            {tab.label}
+            {tab.count !== undefined && (
+              <span className={`ml-1.5 text-[10px] font-mono px-1.5 py-0.2 rounded-full ${isActive ? 'bg-[#F5F6F4] text-[#171C19]' : 'text-[#9AA19B]'}`}>
+                {tab.count}
+              </span>
+            )}
+          </>
+        );
+
+        if (getTabHref) {
+          return (
+            <Link
+              key={tab.key}
+              to={getTabHref(tab.key)}
+              onClick={() => {
+                if (!isActive) {
+                  playSound('interface.tabSelect');
+                }
+                onChange(tab.key);
+              }}
+              className={className}
+            >
+              {content}
+            </Link>
+          );
+        }
+
+        return (
+          <button
+            key={tab.key}
+            type="button"
+            onClick={() => {
+              if (!isActive) {
+                playSound('interface.tabSelect');
+              }
+              onChange(tab.key);
+            }}
+            className={className}
+          >
+            {content}
+          </button>
+        );
+      })}
     </div>
   );
 }

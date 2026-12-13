@@ -18,8 +18,17 @@ import {
   GripVertical, History, Check, ArrowRight, Sparkles,
 } from 'lucide-react';
 import { useCRM } from '@/context/CRMContext';
-import type { Lead, PipelineStage } from '@/types';
+import type { Appointment, Lead, PipelineStage } from '@/types';
 import { playSound } from '@/services/audio/AudioManager';
+import {
+  doesAppointmentBelongToLead,
+  doesDealBelongToLead,
+} from '@/utils/entityMatching';
+import {
+  getLeadAppointmentSummary,
+  isAppointmentRescheduled,
+  type LeadMeetingState,
+} from '@/utils/appointmentLifecycle';
 
 // ─── Stage definitions ───
 const STAGES: { key: PipelineStage; label: string; borderColor: string; pillColor: string }[] = [
@@ -61,12 +70,78 @@ function sourceLabel(source: string): string {
 interface CardProps {
   lead: Lead;
   stageKey: PipelineStage;
+  meetingState?: LeadMeetingState;
+  primaryAppointment?: Appointment | null;
   isDragging?: boolean;
   onClick?: () => void;
 }
 
-function LeadCardContent({ lead, stageKey, isDragging, onClick }: CardProps) {
+function getMeetingPillInfo(
+  stageKey: PipelineStage,
+  meetingState?: LeadMeetingState,
+): { label: string; className: string } | null {
+  if (!meetingState || meetingState === 'none') return null;
+  if (meetingState === 'rescheduled') {
+    return {
+      label: 'Rescheduled',
+      className: 'bg-[#EEF3F8] text-[#2C6291] border border-[#2C6291]/30',
+    };
+  }
+  if (meetingState === 'cancelled') {
+    return {
+      label: 'Cancelled Meeting',
+      className: 'bg-[#FAEEEE] text-[#C44D4D] border border-[#C44D4D]/30',
+    };
+  }
+  if (meetingState === 'no_show') {
+    return {
+      label: 'No-Show',
+      className: 'bg-[#FAEEEE] text-[#C44D4D] border border-[#C44D4D]/30',
+    };
+  }
+  if (meetingState === 'completed' && stageKey === 'meeting_booked') {
+    return {
+      label: 'Completed',
+      className: 'bg-[#EAF5EF] text-[#075C46] border border-[#087F5B]/30',
+    };
+  }
+  if (meetingState === 'booked' && stageKey === 'meeting_booked') {
+    return {
+      label: 'Booked',
+      className: 'bg-[#EAF5EF] text-[#075C46] border border-[#087F5B]/30',
+    };
+  }
+  return null;
+}
+
+function getCardNextActionText(
+  lead: Lead,
+  meetingState?: LeadMeetingState,
+  primaryAppointment?: Appointment | null,
+): string | undefined {
+  if (meetingState === 'rescheduled' && primaryAppointment) {
+    return `Rescheduled: ${primaryAppointment.date} ${primaryAppointment.time}`;
+  }
+  if (meetingState === 'cancelled' && primaryAppointment) {
+    return `Cancelled (${primaryAppointment.date} ${primaryAppointment.time})`;
+  }
+  if (meetingState === 'no_show' && primaryAppointment) {
+    return `No-Show (${primaryAppointment.date} ${primaryAppointment.time})`;
+  }
+  return lead.nextAction;
+}
+
+function LeadCardContent({
+  lead,
+  stageKey,
+  meetingState,
+  primaryAppointment,
+  isDragging,
+  onClick,
+}: CardProps) {
   const isCurrent = lead.pipelineStage === stageKey;
+  const meetingPill = getMeetingPillInfo(stageKey, meetingState);
+  const footerAction = getCardNextActionText(lead, meetingState, primaryAppointment);
 
   return (
     <div
@@ -103,13 +178,27 @@ function LeadCardContent({ lead, stageKey, isDragging, onClick }: CardProps) {
               {sourceLabel(lead.source)}
             </span>
             <StatusBadge status={lead.temperature} />
+            {meetingPill && (
+              <span className={`text-[10px] font-semibold px-1.5 py-0.2 rounded ${meetingPill.className}`}>
+                {meetingPill.label}
+              </span>
+            )}
           </div>
 
           <div className="flex items-center justify-between text-[11px] text-[#737B75] pt-1.5 border-t border-[#CCD3CC]">
             <span className="font-mono text-[10px] text-[#737B75]">{relativeTime(lead.lastActivity)}</span>
-            {lead.nextAction && (
-              <span className="text-[10px] text-[#087F5B] font-medium truncate max-w-[130px]" title={lead.nextAction}>
-                {lead.nextAction}
+            {footerAction && (
+              <span
+                className={`text-[10px] font-medium truncate max-w-[140px] ${
+                  meetingState === 'cancelled' || meetingState === 'no_show'
+                    ? 'text-[#C44D4D]'
+                    : meetingState === 'rescheduled'
+                    ? 'text-[#2C6291]'
+                    : 'text-[#087F5B]'
+                }`}
+                title={footerAction}
+              >
+                {footerAction}
               </span>
             )}
           </div>
@@ -123,10 +212,14 @@ function LeadCardContent({ lead, stageKey, isDragging, onClick }: CardProps) {
 function SortableCard({
   lead,
   stageKey,
+  meetingState,
+  primaryAppointment,
   onCardClick,
 }: {
   lead: Lead;
   stageKey: PipelineStage;
+  meetingState?: LeadMeetingState;
+  primaryAppointment?: Appointment | null;
   onCardClick: (lead: Lead) => void;
 }) {
   const dndId = `${lead.id}:::${stageKey}`;
@@ -150,6 +243,8 @@ function SortableCard({
       <LeadCardContent
         lead={lead}
         stageKey={stageKey}
+        meetingState={meetingState}
+        primaryAppointment={primaryAppointment}
         onClick={() => onCardClick(lead)}
       />
     </div>
@@ -160,11 +255,13 @@ function SortableCard({
 function StageColumn({
   stage,
   leads,
+  meetingSummaries,
   onCardClick,
   columnIndex,
 }: {
   stage: (typeof STAGES)[0];
   leads: Lead[];
+  meetingSummaries: Record<string, { state: LeadMeetingState; primaryAppointment: Appointment | null }>;
   onCardClick: (lead: Lead) => void;
   columnIndex: number;
 }) {
@@ -180,7 +277,7 @@ function StageColumn({
       } transition-colors shadow-sm`}
     >
       {/* Sticky Column Header (lead, contacted, meetings, deals...) - stays pinned at top during scroll */}
-      <div className="sticky top-0 z-30 bg-white p-3.5 pb-2.5 flex items-center justify-between border-b-2 border-[#CCD3CC] shrink-0 rounded-t-lg shadow-[0_2px_6px_rgba(23,28,25,0.06)]">
+      <div className="sticky top-0 z-10 bg-white p-3.5 pb-2.5 flex items-center justify-between border-b-2 border-[#CCD3CC] shrink-0 rounded-t-lg shadow-[0_2px_6px_rgba(23,28,25,0.06)]">
         <h3 className="text-xs font-bold text-[#171C19] uppercase tracking-wide">{stage.label}</h3>
         <div className="flex items-center gap-1.5">
           <span className="text-[11px] font-mono font-semibold bg-[#F5F6F4] text-[#171C19] border border-[#CCD3CC] px-2 py-0.5 rounded-full" title="Total present in this stage">
@@ -201,14 +298,19 @@ function StageColumn({
             No contacts in this stage
           </div>
         ) : (
-          leads.map(lead => (
-            <SortableCard
-              key={`${lead.id}:::${stage.key}`}
-              lead={lead}
-              stageKey={stage.key}
-              onCardClick={onCardClick}
-            />
-          ))
+          leads.map(lead => {
+            const summary = meetingSummaries[lead.id];
+            return (
+              <SortableCard
+                key={`${lead.id}:::${stage.key}`}
+                lead={lead}
+                stageKey={stage.key}
+                meetingState={summary?.state}
+                primaryAppointment={summary?.primaryAppointment}
+                onCardClick={onCardClick}
+              />
+            );
+          })
         )}
       </div>
     </div>
@@ -370,10 +472,19 @@ export default function Pipeline() {
     })
   );
 
-  // Group leads into each column where they appear
-  // A lead appears in stage.key if:
-  // 1. pipelineStage === stage.key (current stage)
-  // 2. OR stageHistory includes stage.key (historical presence)
+  const meetingSummaries = useMemo(() => {
+    const map: Record<string, { state: LeadMeetingState; primaryAppointment: Appointment | null }> = {};
+    for (const lead of state.leads) {
+      const summary = getLeadAppointmentSummary(lead, state.appointments, state.activities);
+      map[lead.id] = {
+        state: summary.state,
+        primaryAppointment: summary.primaryAppointment,
+      };
+    }
+    return map;
+  }, [state.leads, state.appointments, state.activities]);
+
+  // Group leads into each column where they appear, cross-verified against live Meetings data
   const leadsByStage: Record<PipelineStage, Lead[]> = useMemo(() => {
     const map: Record<PipelineStage, Lead[]> = {
       leads: [],
@@ -385,20 +496,62 @@ export default function Pipeline() {
     };
 
     state.leads.forEach(lead => {
+      if (lead.isDeleted) return;
       const history = lead.stageHistory || [lead.pipelineStage];
+      const meetingState = meetingSummaries[lead.id]?.state || 'none';
+      const hasLiveActiveOrCompletedMeeting =
+        meetingState === 'booked' || meetingState === 'rescheduled' || meetingState === 'completed';
+      const onlyCancelledOrNoShow =
+        meetingState === 'cancelled' || meetingState === 'no_show';
 
       STAGES.forEach(stage => {
+        if (stage.key === 'meeting_booked') {
+          if (onlyCancelledOrNoShow) {
+            return;
+          }
+          if (lead.pipelineStage === 'meeting_booked' || history.includes('meeting_booked') || hasLiveActiveOrCompletedMeeting) {
+            map.meeting_booked.push(lead);
+          }
+          return;
+        }
+
         const isCurrent = lead.pipelineStage === stage.key;
         const hasPassed = history.includes(stage.key);
+        const movedToFollowUpAfterCancel = stage.key === 'follow_up' && onlyCancelledOrNoShow && lead.pipelineStage !== 'deal_won';
 
-        if (isCurrent || hasPassed) {
+        if (isCurrent || hasPassed || movedToFollowUpAfterCancel) {
           map[stage.key].push(lead);
         }
       });
     });
 
     return map;
-  }, [state.leads]);
+  }, [state.leads, meetingSummaries]);
+
+  const avgLeadToWonDays = useMemo(() => {
+    const wonDeals = state.deals.filter(d => !d.isDeleted && d.status === 'won');
+    const durations: number[] = [];
+    for (const deal of wonDeals) {
+      const lead = state.leads.find(
+        l => !l.isDeleted && doesDealBelongToLead(deal, l, state.appointments)
+      );
+      if (!lead) continue;
+      const startMs = new Date(lead.dateReceived).getTime();
+      const endMs = new Date(deal.closedDate || deal.createdDate).getTime();
+      if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs) {
+        durations.push((endMs - startMs) / (1000 * 60 * 60 * 24));
+      }
+    }
+    if (durations.length === 0) return 0;
+    return Number((durations.reduce((a, b) => a + b, 0) / durations.length).toFixed(1));
+  }, [state.deals, state.leads, state.appointments]);
+
+  const activeSelectedLead = useMemo(() => {
+    if (!selectedLead) return null;
+    const live = state.leads.find(l => l.id === selectedLead.id);
+    if (!live || live.isDeleted) return null;
+    return live;
+  }, [selectedLead, state.leads]);
 
   const activeLead = useMemo(() => {
     if (!activeDndId) return null;
@@ -468,7 +621,7 @@ export default function Pipeline() {
       {/* ─── GPU-Composited Scroll-Direction Header (zero board reflow on scroll) ─── */}
       <div
         ref={headerRef}
-        className={`absolute top-0 left-0 right-0 z-40 bg-[#F5F6F4] pb-3 will-change-transform ${
+        className={`absolute top-0 left-0 right-0 z-20 bg-[#F5F6F4] pb-3 will-change-transform ${
           isHeaderHidden ? 'pointer-events-none' : 'pointer-events-auto'
         } ${
           isHeaderFloating
@@ -529,10 +682,10 @@ export default function Pipeline() {
 
           <div className="shrink-0 pl-3 border-l border-[#CCD3CC] text-right flex flex-col justify-center" style={staggerStyle(330, 240)}>
             <span className="text-[10px] font-semibold text-[#737B75] uppercase tracking-wider block">
-              Average 14.2 days lead-to-won
+              Average lead-to-won
             </span>
             <span className="text-sm font-bold text-[#087F5B] font-mono whitespace-nowrap">
-              <AnimatedNumber value={14.2} delay={345} duration={420} formatter={(v) => `${v.toFixed(1)} days`} />
+              <AnimatedNumber value={avgLeadToWonDays} delay={345} duration={420} formatter={(v) => `${v.toFixed(1)} days`} />
             </span>
           </div>
         </div>
@@ -563,6 +716,7 @@ export default function Pipeline() {
                   key={stage.key}
                   stage={stage}
                   leads={leadsByStage[stage.key]}
+                  meetingSummaries={meetingSummaries}
                   onCardClick={setSelectedLead}
                   columnIndex={idx}
                 />
@@ -575,6 +729,8 @@ export default function Pipeline() {
               <LeadCardContent
                 lead={activeLead}
                 stageKey={activeStageKey}
+                meetingState={meetingSummaries[activeLead.id]?.state}
+                primaryAppointment={meetingSummaries[activeLead.id]?.primaryAppointment}
                 isDragging
               />
             ) : null}
@@ -594,7 +750,7 @@ export default function Pipeline() {
         >
           <div style={{ paddingTop: headerHeight }} className="space-y-2.5">
             {/* Stage Selector Tabs (sticks to top once header scrolls off) */}
-            <div className="sticky top-0 z-30 bg-[#F5F6F4] flex gap-1.5 overflow-x-auto pb-2 pt-0.5 scrollbar-none">
+            <div className="sticky top-0 z-10 bg-[#F5F6F4] flex gap-1.5 overflow-x-auto pb-2 pt-0.5 scrollbar-none">
               {STAGES.map(stage => {
                 const count = leadsByStage[stage.key].length;
                 const isActive = mobileStage === stage.key;
@@ -630,6 +786,8 @@ export default function Pipeline() {
             leadsByStage[mobileStage].map((lead, idx) => {
               const isCurrent = lead.pipelineStage === mobileStage;
               const otherStages = STAGES.filter(s => s.key !== lead.pipelineStage);
+              const meetingSummary = meetingSummaries[lead.id];
+              const mobilePill = getMeetingPillInfo(mobileStage, meetingSummary?.state);
 
               return (
                 <div
@@ -638,16 +796,23 @@ export default function Pipeline() {
                   style={rowStaggerStyle(idx, 140, 26, 10, 220)}
                   className="bg-white rounded-xl border-2 border-[#CCD3CC] p-4 shadow-xs space-y-3 cursor-pointer hover:border-[#087F5B] transition-colors"
                 >
-                  <div className="flex items-start justify-between">
+                  <div className="flex items-start justify-between gap-2">
                     <div>
                       <p className="text-sm font-semibold text-[#171C19]">{lead.name}</p>
                       <p className="text-xs text-[#737B75]">{sourceLabel(lead.source)} • {lead.phone}</p>
                     </div>
-                    {isCurrent ? (
-                      <span className="badge bg-[#EAF5EF] text-[#075C46] border border-[#087F5B]/30 font-semibold">Current</span>
-                    ) : (
-                      <span className="badge bg-[#F5F6F4] text-[#737B75] border border-[#CCD3CC]">History</span>
-                    )}
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {mobilePill && (
+                        <span className={`text-[10px] font-semibold px-2 py-0.5 rounded ${mobilePill.className}`}>
+                          {mobilePill.label}
+                        </span>
+                      )}
+                      {isCurrent ? (
+                        <span className="badge bg-[#EAF5EF] text-[#075C46] border border-[#087F5B]/30 font-semibold">Current</span>
+                      ) : (
+                        <span className="badge bg-[#F5F6F4] text-[#737B75] border border-[#CCD3CC]">History</span>
+                      )}
+                    </div>
                   </div>
 
                   <div className="flex items-center justify-between pt-2 border-t border-[#CCD3CC]" onClick={e => e.stopPropagation()}>
@@ -677,11 +842,11 @@ export default function Pipeline() {
       </div>
 
       {/* ─── LEAD DETAIL MODAL (Clicking any card in any column) ─── */}
-      {selectedLead && (
+      {activeSelectedLead && (
         <Modal
-          open={!!selectedLead}
+          open={!!activeSelectedLead}
           onClose={() => setSelectedLead(null)}
-          title={`Lead Journey: ${selectedLead.name}`}
+          title={`Lead Journey: ${activeSelectedLead.name}`}
           size="xl"
         >
           <div className="space-y-5">
@@ -690,13 +855,13 @@ export default function Pipeline() {
               <div>
                 <span className="text-xs text-[#737B75] block">Phone & Email</span>
                 <span className="text-sm font-semibold text-[#171C19]">
-                  {[selectedLead.phone, selectedLead.email].filter(Boolean).join(' • ') || 'No contact info'}
+                  {[activeSelectedLead.phone, activeSelectedLead.email].filter(Boolean).join(' • ') || 'No contact info'}
                 </span>
               </div>
               <div className="flex items-center gap-2">
-                <StatusBadge status={selectedLead.temperature} />
+                <StatusBadge status={activeSelectedLead.temperature} />
                 <span className="text-xs font-semibold text-[#075C46] bg-[#EAF5EF] border border-[#087F5B]/20 px-2.5 py-1 rounded-full">
-                  Current: {(selectedLead.pipelineStage || 'leads').replace(/_/g, ' ').toUpperCase()}
+                  Current: {(activeSelectedLead.pipelineStage || 'leads').replace(/_/g, ' ').toUpperCase()}
                 </span>
               </div>
             </div>
@@ -708,9 +873,9 @@ export default function Pipeline() {
               </span>
               <div className="flex flex-wrap items-center gap-2">
                 {STAGES.map((st, i) => {
-                  const history = selectedLead.stageHistory || [selectedLead.pipelineStage];
+                  const history = activeSelectedLead.stageHistory || [activeSelectedLead.pipelineStage];
                   const hasPassed = history.includes(st.key);
-                  const isCurrent = selectedLead.pipelineStage === st.key;
+                  const isCurrent = activeSelectedLead.pipelineStage === st.key;
 
                   return (
                     <div key={st.key} className="flex items-center gap-1.5">
@@ -741,11 +906,11 @@ export default function Pipeline() {
                   <span>AI Summary & Stated Intent</span>
                 </div>
                 <p className="text-xs text-[#171C19] leading-relaxed">
-                  {selectedLead.aiSummary || 'Patient in regular follow-up stage.'}
+                  {activeSelectedLead.aiSummary || 'Patient in regular follow-up stage.'}
                 </p>
-                {selectedLead.customerIntent && (
+                {activeSelectedLead.customerIntent && (
                   <p className="text-xs text-[#737B75] pt-2 border-t border-[#087F5B]/10">
-                    <strong>Declared Intent:</strong> {selectedLead.customerIntent}
+                    <strong>Declared Intent:</strong> {activeSelectedLead.customerIntent}
                   </p>
                 )}
               </div>
@@ -759,18 +924,40 @@ export default function Pipeline() {
                   <div className="flex justify-between py-1 border-b border-[#EDF0ED]">
                     <span className="text-[#737B75]">Appointments:</span>
                     <span className="font-medium">
-                      {state.appointments.filter(a => a.leadId === selectedLead.id).length} scheduled
+                      {state.appointments.filter(a => !a.isDeleted && doesAppointmentBelongToLead(a, activeSelectedLead)).length} recorded
                     </span>
                   </div>
+                  {state.appointments
+                    .filter(a => !a.isDeleted && doesAppointmentBelongToLead(a, activeSelectedLead))
+                    .slice(0, 3)
+                    .map(apt => {
+                      const resched = isAppointmentRescheduled(apt, state.activities);
+                      return (
+                        <div key={apt.id} className="flex items-center justify-between gap-2 text-[11px] bg-[#F5F6F4] px-2.5 py-1.5 rounded-lg border border-[#E8ECE8]">
+                          <span className="truncate font-medium">
+                            {apt.type} · {apt.date} {apt.time}
+                          </span>
+                          <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0 ${
+                            apt.status === 'cancelled' || apt.status === 'no_show'
+                              ? 'bg-[#FAEEEE] text-[#C44D4D]'
+                              : resched
+                              ? 'bg-[#EEF3F8] text-[#2C6291]'
+                              : 'bg-[#EAF5EF] text-[#075C46]'
+                          }`}>
+                            {resched ? 'Rescheduled' : apt.status.replace('_', ' ')}
+                          </span>
+                        </div>
+                      );
+                    })}
                   <div className="flex justify-between py-1 border-b border-[#EDF0ED]">
                     <span className="text-[#737B75]">Related Deals:</span>
                     <span className="font-medium">
-                      {state.deals.filter(d => d.leadId === selectedLead.id).length} recorded
+                      {state.deals.filter(d => !d.isDeleted && doesDealBelongToLead(d, activeSelectedLead, state.appointments)).length} recorded
                     </span>
                   </div>
                   <div className="flex justify-between py-1">
                     <span className="text-[#737B75]">Acquisition Source:</span>
-                    <span className="font-medium">{sourceLabel(selectedLead.source)}</span>
+                    <span className="font-medium">{sourceLabel(activeSelectedLead.source)}</span>
                   </div>
                 </div>
               </div>

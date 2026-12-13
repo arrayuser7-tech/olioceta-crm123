@@ -3,6 +3,7 @@ import React, {
   useContext,
   useReducer,
   useEffect,
+  useRef,
   type ReactNode,
 } from 'react';
 import {
@@ -22,16 +23,18 @@ import {
 
 import { api, ApiError, getAuthToken, removeAuthToken } from '../api/client';
 import { normalizeExplicitLeadStatus, resolveLeadStatus } from '../utils/leadStatus';
+import { doesAppointmentBelongToLead, doesDealBelongToLead } from '../utils/entityMatching';
+import { computeNextLeadPipelineState } from '../utils/appointmentLifecycle';
 
 function applyLeadLifecycleStatuses(
   leads: Lead[],
   appointments: Appointment[],
   deals: Deal[],
-  options?: { targetLeadId?: string; forceFromEntities?: boolean },
+  options?: { forceFromEntities?: boolean; isTargetLead?: (lead: Lead) => boolean },
 ): Lead[] {
   const nowMs = Date.now();
   return leads.map(lead => {
-    if (options?.targetLeadId && lead.id !== options.targetLeadId) return lead;
+    if (options?.isTargetLead && !options.isTargetLead(lead)) return lead;
     const nextStatus = resolveLeadStatus(lead, appointments, deals, {
       nowMs,
       forceFromEntities: options?.forceFromEntities,
@@ -81,6 +84,7 @@ export type CRMAction =
   | { type: 'UPDATE_DEAL'; deal: Deal }
   | { type: 'DELETE_DEAL'; id: string }
   | { type: 'SYNC_LEAD_LIFECYCLES' }
+  | { type: 'SET_SYNC_ERROR'; error: string | null }
   | { type: 'UPDATE_SETTINGS'; settings: Partial<BusinessSettings> }
   | { type: 'CHANGE_PIN'; newPin: string };
 
@@ -224,56 +228,175 @@ function crmReducer(state: CRMState, action: CRMAction): CRMState {
       };
 
     case 'ADD_APPOINTMENT': {
-      const nextAppointments = [action.appointment, ...state.appointments];
+      const nowIso = new Date().toISOString();
+      const aptWithTimestamps: Appointment = {
+        ...action.appointment,
+        createdAt: action.appointment.createdAt || nowIso,
+        updatedAt: nowIso,
+      };
+      const nextAppointments = [aptWithTimestamps, ...state.appointments];
+      const initialAction =
+        aptWithTimestamps.status === 'cancelled'
+          ? 'cancelled'
+          : aptWithTimestamps.status === 'no_show'
+          ? 'no_show'
+          : aptWithTimestamps.status === 'completed'
+          ? 'completed'
+          : 'booked';
+      const initialDesc =
+        initialAction === 'cancelled'
+          ? `Appointment cancelled: ${aptWithTimestamps.type} (was ${aptWithTimestamps.date} at ${aptWithTimestamps.time})`
+          : initialAction === 'no_show'
+          ? `Appointment marked no-show: ${aptWithTimestamps.type} (${aptWithTimestamps.date} at ${aptWithTimestamps.time})`
+          : initialAction === 'completed'
+          ? `Appointment completed: ${aptWithTimestamps.type} (${aptWithTimestamps.date} at ${aptWithTimestamps.time})`
+          : `Appointment scheduled: ${aptWithTimestamps.type} on ${aptWithTimestamps.date} at ${aptWithTimestamps.time}`;
+
+      const optimisticAct: ActivityEvent = {
+        id: `act-opt-${Date.now()}`,
+        leadId: aptWithTimestamps.leadId || aptWithTimestamps.id,
+        type: 'appointment',
+        description: initialDesc,
+        date: nowIso,
+        metadata: {
+          appointmentId: aptWithTimestamps.id,
+          action: initialAction,
+          status: aptWithTimestamps.status,
+          date: aptWithTimestamps.date,
+          time: aptWithTimestamps.time,
+          customerName: aptWithTimestamps.customerName,
+          customerPhone: aptWithTimestamps.customerPhone,
+        },
+      };
+      const nextActivities = [optimisticAct, ...state.activities];
+
       const nextLeads = applyLeadLifecycleStatuses(state.leads, nextAppointments, state.deals, {
-        targetLeadId: action.appointment.leadId,
+        isTargetLead: (l) => doesAppointmentBelongToLead(aptWithTimestamps, l),
         forceFromEntities: true,
       }).map(l => {
-        if (l.id !== action.appointment.leadId) return l;
-        const history = l.stageHistory || [l.pipelineStage];
-        const newHistory = history.includes('meeting_booked') ? history : [...history, 'meeting_booked' as const];
-        const nextStage: PipelineStage = l.pipelineStage === 'deal_won' ? 'deal_won' : 'meeting_booked';
+        if (!doesAppointmentBelongToLead(aptWithTimestamps, l)) return l;
+        const nextPipeline = computeNextLeadPipelineState(l, nextAppointments, {
+          activities: nextActivities,
+          justUpdatedApt: aptWithTimestamps,
+          isRescheduled: false,
+        });
         return {
           ...l,
-          pipelineStage: nextStage,
-          stageHistory: newHistory,
-          nextAction: `${action.appointment.type} on ${action.appointment.date} at ${action.appointment.time}`,
+          pipelineStage: nextPipeline.pipelineStage,
+          stageHistory: nextPipeline.stageHistory,
+          nextAction: nextPipeline.nextAction,
+          lastActivity: nowIso,
         };
       });
-      return { ...state, appointments: nextAppointments, leads: nextLeads };
+      return {
+        ...state,
+        appointments: nextAppointments,
+        leads: nextLeads,
+        activities: nextActivities,
+      };
     }
 
     case 'UPDATE_APPOINTMENT': {
-      const nextAppointments = state.appointments.map(a =>
-        a.id === action.appointment.id ? action.appointment : a,
+      const nowIso = new Date().toISOString();
+      const prevApt = state.appointments.find(a => a.id === action.appointment.id);
+      const isCancelled = action.appointment.status === 'cancelled' && prevApt?.status !== 'cancelled';
+      const isCompleted = action.appointment.status === 'completed' && prevApt?.status !== 'completed';
+      const isNoShow = action.appointment.status === 'no_show' && prevApt?.status !== 'no_show';
+      const isReactivated = Boolean(
+        prevApt &&
+        (prevApt.status === 'cancelled' || prevApt.status === 'no_show') &&
+        action.appointment.status === 'upcoming',
       );
+      const dateOrTimeChanged = Boolean(
+        prevApt && (prevApt.date !== action.appointment.date || prevApt.time !== action.appointment.time),
+      );
+      const isRescheduled =
+        action.appointment.status === 'upcoming' &&
+        !isCancelled &&
+        !isCompleted &&
+        !isNoShow &&
+        (dateOrTimeChanged || isReactivated);
+
+      const updatedApt: Appointment = {
+        ...action.appointment,
+        updatedAt: nowIso,
+      };
+      const nextAppointments = state.appointments.map(a =>
+        a.id === action.appointment.id ? updatedApt : a,
+      );
+
+      let nextActivities = state.activities;
+      if (isCancelled || isNoShow || isCompleted || isRescheduled) {
+        const actionKind = isCancelled
+          ? 'cancelled'
+          : isNoShow
+          ? 'no_show'
+          : isCompleted
+          ? 'completed'
+          : 'rescheduled';
+        const desc =
+          actionKind === 'cancelled'
+            ? `Appointment cancelled: ${updatedApt.type} (was ${updatedApt.date} at ${updatedApt.time})`
+            : actionKind === 'no_show'
+            ? `Appointment marked no-show: ${updatedApt.type} (${updatedApt.date} at ${updatedApt.time})`
+            : actionKind === 'completed'
+            ? `Appointment completed: ${updatedApt.type} (${updatedApt.date} at ${updatedApt.time})`
+            : `Appointment rescheduled: ${updatedApt.type} moved${prevApt ? ` from ${prevApt.date} ${prevApt.time}` : ''} to ${updatedApt.date} at ${updatedApt.time}`;
+
+        const optimisticAct: ActivityEvent = {
+          id: `act-opt-${Date.now()}`,
+          leadId: updatedApt.leadId || updatedApt.id,
+          type: 'appointment',
+          description: desc,
+          date: nowIso,
+          metadata: {
+            appointmentId: updatedApt.id,
+            action: actionKind,
+            status: updatedApt.status,
+            date: updatedApt.date,
+            time: updatedApt.time,
+            previousDate: prevApt?.date,
+            previousTime: prevApt?.time,
+            customerName: updatedApt.customerName,
+            customerPhone: updatedApt.customerPhone,
+          },
+        };
+        nextActivities = [optimisticAct, ...state.activities];
+      }
+
       const nextLeads = applyLeadLifecycleStatuses(state.leads, nextAppointments, state.deals, {
-        targetLeadId: action.appointment.leadId,
+        isTargetLead: (l) => doesAppointmentBelongToLead(updatedApt, l),
         forceFromEntities: true,
       }).map(l => {
-        if (l.id !== action.appointment.leadId) return l;
-        if (action.appointment.status === 'upcoming' && l.pipelineStage !== 'deal_won') {
-          const history = l.stageHistory || [l.pipelineStage];
-          const newHistory = history.includes('meeting_booked') ? history : [...history, 'meeting_booked' as const];
-          return {
-            ...l,
-            pipelineStage: 'meeting_booked' as const,
-            stageHistory: newHistory,
-            nextAction: `${action.appointment.type} on ${action.appointment.date} at ${action.appointment.time}`,
-          };
-        }
-        return l;
+        if (!doesAppointmentBelongToLead(updatedApt, l)) return l;
+        const nextPipeline = computeNextLeadPipelineState(l, nextAppointments, {
+          activities: nextActivities,
+          justUpdatedApt: updatedApt,
+          isRescheduled,
+        });
+        return {
+          ...l,
+          pipelineStage: nextPipeline.pipelineStage,
+          stageHistory: nextPipeline.stageHistory,
+          nextAction: nextPipeline.nextAction,
+          lastActivity: nowIso,
+        };
       });
-      return { ...state, appointments: nextAppointments, leads: nextLeads };
+      return {
+        ...state,
+        appointments: nextAppointments,
+        leads: nextLeads,
+        activities: nextActivities,
+      };
     }
 
     case 'ADD_DEAL': {
       const nextDeals = [action.deal, ...state.deals];
       const nextLeads = applyLeadLifecycleStatuses(state.leads, state.appointments, nextDeals, {
-        targetLeadId: action.deal.leadId,
+        isTargetLead: (l) => doesDealBelongToLead(action.deal, l, state.appointments),
         forceFromEntities: true,
       }).map(l => {
-        if (l.id !== action.deal.leadId || action.deal.status !== 'won') return l;
+        if (!doesDealBelongToLead(action.deal, l, state.appointments) || action.deal.status !== 'won') return l;
         const history = l.stageHistory || [l.pipelineStage];
         const newHistory = history.includes('deal_won') ? history : [...history, 'deal_won' as const];
         return { ...l, pipelineStage: 'deal_won' as const, stageHistory: newHistory };
@@ -284,10 +407,10 @@ function crmReducer(state: CRMState, action: CRMAction): CRMState {
     case 'UPDATE_DEAL': {
       const nextDeals = state.deals.map(d => (d.id === action.deal.id ? action.deal : d));
       const nextLeads = applyLeadLifecycleStatuses(state.leads, state.appointments, nextDeals, {
-        targetLeadId: action.deal.leadId,
+        isTargetLead: (l) => doesDealBelongToLead(action.deal, l, state.appointments),
         forceFromEntities: true,
       }).map(l => {
-        if (l.id !== action.deal.leadId) return l;
+        if (!doesDealBelongToLead(action.deal, l, state.appointments)) return l;
         const history = l.stageHistory || [l.pipelineStage];
         if (action.deal.status === 'won') {
           const newHistory = history.includes('deal_won') ? history : [...history, 'deal_won' as const];
@@ -305,9 +428,9 @@ function crmReducer(state: CRMState, action: CRMAction): CRMState {
     case 'DELETE_DEAL': {
       const deleted = state.deals.find(d => d.id === action.id);
       const nextDeals = state.deals.filter(d => d.id !== action.id);
-      const nextLeads = deleted?.leadId
+      const nextLeads = deleted
         ? applyLeadLifecycleStatuses(state.leads, state.appointments, nextDeals, {
-            targetLeadId: deleted.leadId,
+            isTargetLead: (l) => doesDealBelongToLead(deleted, l, state.appointments),
             forceFromEntities: true,
           })
         : state.leads;
@@ -323,6 +446,9 @@ function crmReducer(state: CRMState, action: CRMAction): CRMState {
         ...state,
         leads: applyLeadLifecycleStatuses(state.leads, state.appointments, state.deals),
       };
+
+    case 'SET_SYNC_ERROR':
+      return { ...state, error: action.error };
 
     case 'UPDATE_SETTINGS': {
       const updatedSettings = { ...state.settings, ...action.settings };
@@ -355,11 +481,16 @@ const CRMContext = createContext<{
   state: CRMState;
   dispatch: React.Dispatch<CRMAction>;
   refreshData: () => Promise<void>;
+  syncIfIdle: () => void;
   loginWithBackend: (pin: string) => Promise<LoginResult>;
 } | null>(null);
 
 export function CRMProvider({ children }: { children: ReactNode }) {
   const [state, rawDispatch] = useReducer(crmReducer, initialState);
+  const pendingMutationsRef = useRef(0);
+  const lastSyncAtRef = useRef(0);
+  const isAuthenticatedRef = useRef(false);
+  isAuthenticatedRef.current = state.isAuthenticated;
 
   // ----------------------------------------------------------------
   // Load all remote data from backend
@@ -372,6 +503,7 @@ export function CRMProvider({ children }: { children: ReactNode }) {
         appointments,
         deals,
         calls,
+        conversations,
         automations,
         campaigns,
         costs,
@@ -382,6 +514,7 @@ export function CRMProvider({ children }: { children: ReactNode }) {
         api.getAppointments().catch(() => []),
         api.getDeals().catch(() => []),
         api.getCalls().catch(() => []),
+        api.getConversations().catch(() => []),
         api.getAutomations().catch(() => []),
         api.getCampaigns().catch(() => []),
         api.getCosts().catch(() => []),
@@ -396,6 +529,7 @@ export function CRMProvider({ children }: { children: ReactNode }) {
           appointments,
           deals,
           calls,
+          conversations,
           automations,
           campaigns,
           costs,
@@ -409,25 +543,31 @@ export function CRMProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  // Silent background sync (only updates slices that succeed, never sets isLoading)
+  // Silent background sync (only updates slices that succeed, never sets isLoading, skips while mutations are in-flight)
   const silentSync = async () => {
+    if (!isAuthenticatedRef.current || pendingMutationsRef.current > 0) return;
+    lastSyncAtRef.current = Date.now();
     try {
       const results = await Promise.allSettled([
         api.getLeads(),
         api.getAppointments(),
         api.getDeals(),
         api.getCalls(),
+        api.getConversations(),
         api.getAutomations(),
         api.getActivities(),
       ]);
+
+      if (pendingMutationsRef.current > 0) return;
 
       const payload: Partial<CRMState> = {};
       if (results[0].status === 'fulfilled') payload.leads = results[0].value;
       if (results[1].status === 'fulfilled') payload.appointments = results[1].value;
       if (results[2].status === 'fulfilled') payload.deals = results[2].value;
       if (results[3].status === 'fulfilled') payload.calls = results[3].value;
-      if (results[4].status === 'fulfilled') payload.automations = results[4].value;
-      if (results[5].status === 'fulfilled') payload.activities = results[5].value;
+      if (results[4].status === 'fulfilled') payload.conversations = results[4].value;
+      if (results[5].status === 'fulfilled') payload.automations = results[5].value;
+      if (results[6].status === 'fulfilled') payload.activities = results[6].value;
 
       if (Object.keys(payload).length > 0) {
         rawDispatch({ type: 'SET_INITIAL_DATA', payload });
@@ -435,6 +575,12 @@ export function CRMProvider({ children }: { children: ReactNode }) {
     } catch {
       // ignore transient background poll failure
     }
+  };
+
+  const syncIfIdle = () => {
+    if (!isAuthenticatedRef.current || pendingMutationsRef.current > 0 || state.isLoading) return;
+    if (Date.now() - lastSyncAtRef.current < 1500) return;
+    void silentSync();
   };
 
   // ----------------------------------------------------------------
@@ -541,6 +687,40 @@ export function CRMProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  const trackMutation = <T,>(
+    promise: Promise<T>,
+    onSuccess: (result: T) => void | Promise<unknown>,
+    errorLabel: string,
+    rollbackSlices?: Array<'leads' | 'appointments' | 'deals'>,
+  ) => {
+    pendingMutationsRef.current += 1;
+    promise
+      .then((result) => onSuccess(result))
+      .catch(async (err) => {
+        console.error(`${errorLabel}:`, err);
+        const msg = err instanceof Error && err.message ? err.message : errorLabel;
+        rawDispatch({ type: 'SET_SYNC_ERROR', error: `${errorLabel}: ${msg}` });
+        if (rollbackSlices && rollbackSlices.length > 0) {
+          try {
+            const payload: Partial<CRMState> = {};
+            await Promise.all([
+              rollbackSlices.includes('leads') ? api.getLeads().then(v => { payload.leads = v; }) : Promise.resolve(),
+              rollbackSlices.includes('appointments') ? api.getAppointments().then(v => { payload.appointments = v; }) : Promise.resolve(),
+              rollbackSlices.includes('deals') ? api.getDeals().then(v => { payload.deals = v; }) : Promise.resolve(),
+            ]);
+            if (Object.keys(payload).length > 0) {
+              rawDispatch({ type: 'SET_INITIAL_DATA', payload });
+            }
+          } catch {
+            // ignore secondary rollback fetch error
+          }
+        }
+      })
+      .finally(() => {
+        pendingMutationsRef.current = Math.max(0, pendingMutationsRef.current - 1);
+      });
+  };
+
   // ----------------------------------------------------------------
   // Dispatch wrapper – syncs optimistic UI with backend
   // ----------------------------------------------------------------
@@ -554,99 +734,111 @@ export function CRMProvider({ children }: { children: ReactNode }) {
         api.logout().catch(() => {});
         break;
       case 'ADD_LEAD':
-        api.createLead(action.lead).catch((err) =>
-          console.error('Failed to sync lead:', err),
+        trackMutation(
+          api.createLead(action.lead),
+          () => {
+            Promise.all([api.getLeads(), api.getActivities()]).then(([leads, activities]) => {
+              rawDispatch({ type: 'SET_INITIAL_DATA', payload: { leads, activities } });
+            });
+          },
+          'Failed to save lead',
+          ['leads'],
         );
         break;
       case 'UPDATE_LEAD':
-        api.updateLead(action.lead.id, action.lead).catch((err) =>
-          console.error('Failed to sync lead:', err),
+        trackMutation(
+          api.updateLead(action.lead.id, action.lead),
+          () => {},
+          'Failed to update lead',
+          ['leads'],
         );
         break;
       case 'DELETE_LEAD':
-        api.deleteLead(action.id).catch((err) =>
-          console.error('Failed to delete lead:', err),
+        trackMutation(
+          api.deleteLead(action.id),
+          () => {},
+          'Failed to delete lead',
+          ['leads'],
         );
         break;
       case 'UPDATE_LEAD_STAGE':
-        api
-          .updateLeadStage(action.id, action.stage)
-          .then(() => {
-            // refresh deals & activities after a stage change
-            Promise.all([api.getDeals(), api.getActivities()]).then(
-              ([deals, activities]) => {
-                rawDispatch({
-                  type: 'SET_INITIAL_DATA',
-                  payload: { deals, activities },
-                });
-              },
-            );
-          })
-          .catch((err) =>
-            console.error('Failed to sync lead stage:', err),
-          );
+        trackMutation(
+          api.updateLeadStage(action.id, action.stage),
+          () => {
+            Promise.all([api.getDeals(), api.getActivities()]).then(([deals, activities]) => {
+              rawDispatch({ type: 'SET_INITIAL_DATA', payload: { deals, activities } });
+            });
+          },
+          'Failed to update stage',
+          ['leads', 'deals'],
+        );
         break;
       case 'ADD_APPOINTMENT':
-        api
-          .createAppointment(action.appointment)
-          .then(() => {
+        trackMutation(
+          api.createAppointment(action.appointment),
+          (savedApt) =>
             Promise.all([
               api.getAppointments(),
               api.getLeads(),
               api.getActivities(),
             ]).then(([appointments, leads, activities]) => {
+              const hasSaved = appointments.some(a => a.id === savedApt.id);
+              const nextAppointments = hasSaved ? appointments : [savedApt, ...appointments];
               rawDispatch({
                 type: 'SET_INITIAL_DATA',
-                payload: { appointments, leads, activities },
+                payload: { appointments: nextAppointments, leads, activities },
               });
-            });
-          })
-          .catch((err) =>
-            console.error('Failed to sync appointment:', err),
-          );
+            }),
+          'Failed to save appointment',
+          ['appointments', 'leads'],
+        );
         break;
       case 'UPDATE_APPOINTMENT':
-        api
-          .updateAppointment(action.appointment.id, action.appointment)
-          .then(() => {
+        trackMutation(
+          api.updateAppointment(action.appointment.id, action.appointment),
+          (savedApt) =>
             Promise.all([
               api.getAppointments(),
               api.getLeads(),
               api.getActivities(),
             ]).then(([appointments, leads, activities]) => {
+              const nextAppointments = appointments.some(a => a.id === savedApt.id)
+                ? appointments.map(a => (a.id === savedApt.id ? savedApt : a))
+                : [savedApt, ...appointments];
               rawDispatch({
                 type: 'SET_INITIAL_DATA',
-                payload: { appointments, leads, activities },
+                payload: { appointments: nextAppointments, leads, activities },
               });
-            });
-          })
-          .catch((err) =>
-            console.error('Failed to sync appointment:', err),
-          );
+            }),
+          'Failed to update appointment',
+          ['appointments', 'leads'],
+        );
         break;
       case 'ADD_DEAL':
-        api
-          .createDeal(action.deal)
-          .then(() => {
+        trackMutation(
+          api.createDeal(action.deal),
+          (savedDeal) => {
             Promise.all([
               api.getDeals(),
               api.getLeads(),
               api.getActivities(),
             ]).then(([deals, leads, activities]) => {
+              const hasSaved = deals.some(d => d.id === savedDeal.id);
+              const nextDeals = hasSaved ? deals : [savedDeal, ...deals];
               rawDispatch({
                 type: 'SET_INITIAL_DATA',
-                payload: { deals, leads, activities },
+                payload: { deals: nextDeals, leads, activities },
               });
             });
-          })
-          .catch((err) =>
-            console.error('Failed to sync deal:', err),
-          );
+          },
+          'Failed to save deal',
+          ['deals', 'leads'],
+        );
         break;
       case 'UPDATE_DEAL':
-        api
-          .updateDeal(action.deal.id, action.deal)
-          .then(() => {
+        trackMutation(
+          api.updateDeal(action.deal.id, action.deal),
+          () => {
             Promise.all([
               api.getDeals(),
               api.getLeads(),
@@ -657,15 +849,15 @@ export function CRMProvider({ children }: { children: ReactNode }) {
                 payload: { deals, leads, activities },
               });
             });
-          })
-          .catch((err) =>
-            console.error('Failed to sync deal:', err),
-          );
+          },
+          'Failed to update deal',
+          ['deals', 'leads'],
+        );
         break;
       case 'DELETE_DEAL':
-        api
-          .deleteDeal(action.id)
-          .then(() => {
+        trackMutation(
+          api.deleteDeal(action.id),
+          () => {
             Promise.all([api.getDeals(), api.getLeads(), api.getActivities()]).then(
               ([deals, leads, activities]) => {
                 rawDispatch({
@@ -674,10 +866,10 @@ export function CRMProvider({ children }: { children: ReactNode }) {
                 });
               },
             );
-          })
-          .catch((err) =>
-            console.error('Failed to delete deal:', err),
-          );
+          },
+          'Failed to delete deal',
+          ['deals', 'leads'],
+        );
         break;
       case 'UPDATE_SETTINGS':
         api
@@ -699,6 +891,7 @@ export function CRMProvider({ children }: { children: ReactNode }) {
         state,
         dispatch,
         refreshData: loadRemoteData,
+        syncIfIdle,
         loginWithBackend,
       }}
     >

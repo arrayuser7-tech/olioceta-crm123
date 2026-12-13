@@ -1,7 +1,8 @@
 import { Router } from 'express';
 import { db } from '../db';
-import { requireAnyAuth, requireSessionAuth } from '../middleware/auth';
-import type { Message, MessageChannel } from '../../src/types';
+import { requireAnyAuth } from '../middleware/auth';
+import type { ActivityEvent, Message, MessageChannel } from '../../src/types';
+import { findMatchingLead } from '../../src/utils/entityMatching';
 
 const router = Router();
 
@@ -9,8 +10,8 @@ const router = Router();
 router.post('/messages', requireAnyAuth(['messages:ingest', 'messages:write', 'all']), async (req, res) => {
   const body = req.body;
   const content = body.content || body.text || body.message;
-  const phone = body.phoneNumber || body.phone || body.from || body.to;
-  const customerName = body.customerName || body.name || 'WhatsApp Contact';
+  const phone = (body.customerPhone || body.phoneNumber || body.phone || body.from || body.to || '').trim();
+  const rawCustomerName = (body.customerName || body.name || '').trim();
 
   if (!content) {
     return res.status(400).json({ error: 'Validation Error', message: 'content is required.' });
@@ -18,18 +19,23 @@ router.post('/messages', requireAnyAuth(['messages:ingest', 'messages:write', 'a
 
   try {
     const now = new Date().toISOString();
-    let leadId = body.leadId;
+    const leads = await db.getLeads(false);
+    const matchedLead = findMatchingLead(leads, {
+      leadId: body.leadId,
+      name: rawCustomerName || undefined,
+      phone: phone || undefined,
+      allowPhoneOnlyWhenNameGeneric: true,
+    });
 
-    if (!leadId && phone) {
-      const leads = await db.getLeads(false);
-      const lead = leads.find(l => l.phone.replace(/\D/g, '') === phone.replace(/\D/g, ''));
-      if (lead) leadId = lead.id;
-    }
+    const leadId = matchedLead?.id || '';
+    const resolvedName = rawCustomerName || matchedLead?.name || 'WhatsApp Contact';
+    const resolvedPhone = phone || matchedLead?.phone || undefined;
 
     const message: Message = {
       id: body.id || `msg-${Date.now()}`,
-      leadId: leadId || '',
-      customerName: customerName,
+      leadId,
+      customerName: resolvedName,
+      customerPhone: resolvedPhone,
       channel: (body.channel || 'whatsapp') as MessageChannel,
       direction: body.direction || 'inbound',
       content: content.trim(),
@@ -38,6 +44,25 @@ router.post('/messages', requireAnyAuth(['messages:ingest', 'messages:write', 'a
     };
 
     const saved = await db.insertMessage(message, body.conversationId);
+
+    if (matchedLead) {
+      await db.updateLead(matchedLead.id, { lastActivity: message.date });
+      const act: ActivityEvent = {
+        id: `act-${Date.now()}`,
+        leadId: matchedLead.id,
+        type: 'message',
+        description: `${message.direction === 'outbound' ? 'Outbound' : 'Inbound'} ${message.channel.toUpperCase()} message ${message.direction === 'outbound' ? 'to' : 'from'} ${resolvedName}`,
+        date: message.date,
+        metadata: {
+          messageId: saved.id,
+          channel: message.channel,
+          customerName: resolvedName,
+          customerPhone: resolvedPhone,
+        },
+      };
+      await db.insertActivity(act);
+    }
+
     return res.status(201).json({
       success: true,
       message: saved,

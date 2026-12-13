@@ -1,18 +1,17 @@
 import React, { useState, useMemo, useCallback, useEffect } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useParams, useSearchParams } from 'react-router-dom';
 import { useCRM } from '@/context/CRMContext';
+import { COSTS_TABS, buildTabUrl, resolveTabWithFallback, type CostsTab } from '@/utils/tabRouting';
 import {
   BarChart,
   Bar,
-  PieChart,
-  Pie,
-  Cell,
   XAxis,
   YAxis,
   Tooltip,
   CartesianGrid,
   ResponsiveContainer,
 } from 'recharts';
+import { motion, AnimatePresence } from 'framer-motion';
 import {
   DollarSign,
   Phone,
@@ -29,6 +28,7 @@ import {
 } from 'lucide-react';
 import { playSound } from '@/services/audio/AudioManager';
 import { AnimatedNumber, staggerStyle, rowStaggerStyle } from '@/components/AnimatedNumber';
+import { DonutChart } from '@/components/ui/donut-chart';
 import { parseLocalDate, useReactiveNow } from '@/utils/dateFilters';
 import { COST_CATEGORIES, normalizeCostCategory } from '@/types';
 import { formatProviderLabel } from '@/utils/providerLabels';
@@ -49,7 +49,7 @@ const CURRENCY_CONFIG: Record<string, { symbol: string; rate: number; label: str
   GBP: { symbol: '£', rate: 0.79, label: 'GBP (£)' },
 };
 
-type DateFilterKey = 'current_month' | 'previous_month' | 'last_3_months' | 'last_6_months' | 'year_to_date' | 'all';
+type DateFilterKey = 'current_month' | 'last_30_days' | 'previous_month' | 'last_3_months' | 'last_6_months' | 'year_to_date' | 'all';
 
 interface ModelUsageRow {
   provider: string;
@@ -63,25 +63,33 @@ interface ModelUsageRow {
 
 export default function Costs() {
   const { state } = useCRM();
+  const { tab: routeTab } = useParams<{ tab?: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const categoryParam = searchParams.get('category');
   const periodParam = searchParams.get('period');
   const monthParam = searchParams.get('month');
   const tabParam = searchParams.get('tab');
 
+  const { activeTab, isInvalidRouteTab } = resolveTabWithFallback(
+    COSTS_TABS,
+    'overview',
+    routeTab,
+    tabParam,
+  );
+
   // Primary controls
   const [dateFilter, setDateFilter] = useState<DateFilterKey>(() => {
     if (periodParam) {
       if (periodParam === 'prior_month' || periodParam === 'previous_month') return 'previous_month';
       if (periodParam === 'last_quarter' || periodParam === 'last_3_months') return 'last_3_months';
-      if (['current_month', 'last_6_months', 'year_to_date', 'all'].includes(periodParam)) {
+      if (['current_month', 'last_30_days', 'last_6_months', 'year_to_date', 'all'].includes(periodParam)) {
         return periodParam as DateFilterKey;
       }
     }
     return 'current_month';
   });
   const [selectedCurrency, setSelectedCurrency] = useState<string>('USD');
-  const [activeTab, setActiveTab] = useState<'overview' | 'voice' | 'llm' | 'whatsapp'>('overview');
+  const [hoveredCostCategory, setHoveredCostCategory] = useState<string | null>(null);
 
   // Table filters & search
   const [searchQuery, setSearchQuery] = useState('');
@@ -138,7 +146,7 @@ export default function Costs() {
       let mapped: DateFilterKey = 'current_month';
       if (periodParam === 'prior_month' || periodParam === 'previous_month') mapped = 'previous_month';
       else if (periodParam === 'last_quarter' || periodParam === 'last_3_months') mapped = 'last_3_months';
-      else if (['current_month', 'last_6_months', 'year_to_date', 'all'].includes(periodParam)) {
+      else if (['current_month', 'last_30_days', 'last_6_months', 'year_to_date', 'all'].includes(periodParam)) {
         mapped = periodParam as DateFilterKey;
       }
       setDateFilter(mapped);
@@ -153,10 +161,7 @@ export default function Costs() {
         setDateFilter('all');
       }
     }
-    if (tabParam && ['overview', 'voice', 'llm', 'whatsapp'].includes(tabParam)) {
-      setActiveTab(tabParam as any);
-    }
-  }, [categoryParam, periodParam, monthParam, tabParam, monthHelper.currentMonthKey, monthHelper.currentMonthLabel, monthHelper.prevMonthKey, monthHelper.prevMonthLabel]);
+  }, [categoryParam, periodParam, monthParam, monthHelper.currentMonthKey, monthHelper.currentMonthLabel, monthHelper.prevMonthKey, monthHelper.prevMonthLabel]);
 
   const curr = CURRENCY_CONFIG[selectedCurrency] || CURRENCY_CONFIG.USD;
 
@@ -187,7 +192,13 @@ export default function Costs() {
 
   // Filter costs by selected date range
   const periodCosts = useMemo(() => {
+    const start30 = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29, 0, 0, 0, 0);
+    const end30 = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
     return operationalCosts.filter(c => {
+      if (dateFilter === 'last_30_days') {
+        const dt = parseLocalDate(c.date);
+        return dt ? dt >= start30 && dt <= end30 : false;
+      }
       const entryMonth = getMonthKeyFromDate(c.date);
       if (!entryMonth) return false;
       if (dateFilter === 'current_month') {
@@ -207,7 +218,7 @@ export default function Costs() {
       }
       return true; // 'all'
     });
-  }, [operationalCosts, dateFilter, monthHelper, getMonthKeyFromDate]);
+  }, [operationalCosts, dateFilter, monthHelper, getMonthKeyFromDate, now]);
 
   // ─── Key Metrics Calculations ───
   const totalOperationalCostUSD = useMemo(() => {
@@ -462,6 +473,13 @@ export default function Costs() {
     return Array.from(new Set(periodCosts.map(c => c.provider))).sort();
   }, [periodCosts]);
 
+  if (isInvalidRouteTab) {
+    return <Navigate to={buildTabUrl('/costs', 'overview', searchParams, ['tab'])} replace />;
+  }
+  if (!routeTab && tabParam) {
+    return <Navigate to={buildTabUrl('/costs', activeTab, searchParams, ['tab'])} replace />;
+  }
+
   return (
     <div className="space-y-6 pb-12">
       {/* ─── 1. Header & Primary Filters ─── */}
@@ -491,6 +509,7 @@ export default function Costs() {
               className="text-xs font-semibold text-[#171C19] bg-white border border-[#E8ECE8] rounded-lg px-3 py-1.5 appearance-none cursor-pointer focus:outline-none focus:border-[#087F5B] transition-colors pr-7 shadow-2xs"
             >
               <option value="current_month">Current Month ({monthHelper.currentMonthText})</option>
+              <option value="last_30_days">Last 30 Days</option>
               <option value="previous_month">Previous Month ({monthHelper.prevMonthText})</option>
               <option value="last_3_months">Last 3 Months ({monthHelper.last3Text})</option>
               <option value="last_6_months">Last 6 Months ({monthHelper.last6Text})</option>
@@ -747,35 +766,54 @@ export default function Costs() {
                 100% Operational
               </span>
             </div>
-            <div className="h-52 w-full my-3">
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie
-                    data={categoryBreakdown}
-                    cx="50%"
-                    cy="50%"
-                    innerRadius={50}
-                    outerRadius={78}
-                    paddingAngle={3}
-                    dataKey="amountUSD"
-                    nameKey="name"
-                    animationDuration={460}
-                  >
-                    {categoryBreakdown.map((entry, index) => (
-                      <Cell key={`cell-${index}`} fill={entry.color} />
-                    ))}
-                  </Pie>
-                  <Tooltip
-                    formatter={(val: any) => formatCost(Number(val) || 0)}
-                    contentStyle={{
-                      backgroundColor: '#FFFFFF',
-                      borderColor: '#E8ECE8',
-                      borderRadius: '8px',
-                      fontSize: '12px',
-                    }}
+            <div className="h-52 w-full my-3 flex items-center justify-center">
+              {(() => {
+                const costDonutData = categoryBreakdown.map((cat) => ({
+                  label: cat.name,
+                  value: cat.amountUSD,
+                  percentage: cat.percentage,
+                  color: cat.color,
+                }));
+                const activeCost = costDonutData.find((c) => c.label === hoveredCostCategory) || null;
+                return costDonutData.every((c) => c.value <= 0) ? (
+                  <p className="text-xs text-[#9AA19B]">No operational spend in period</p>
+                ) : (
+                  <DonutChart
+                    data={costDonutData}
+                    size={186}
+                    strokeWidth={22}
+                    animationDuration={0.85}
+                    animationDelayPerSegment={0.05}
+                    highlightOnHover={true}
+                    activeSegmentLabel={hoveredCostCategory}
+                    onSegmentHover={(seg) => setHoveredCostCategory(seg?.label ?? null)}
+                    centerContent={
+                      <AnimatePresence mode="wait">
+                        <motion.div
+                          key={activeCost?.label || 'total-spend'}
+                          initial={{ opacity: 0, scale: 0.92 }}
+                          animate={{ opacity: 1, scale: 1 }}
+                          exit={{ opacity: 0, scale: 0.92 }}
+                          transition={{ duration: 0.16, ease: 'easeOut' }}
+                          className="flex flex-col items-center justify-center text-center px-1"
+                        >
+                          <span className="text-[10px] font-medium uppercase tracking-wider text-[#737B75] truncate max-w-[105px]">
+                            {activeCost ? activeCost.label : 'Total Spend'}
+                          </span>
+                          <span className="text-lg font-bold font-mono tabular-nums text-[#171C19] leading-tight mt-0.5">
+                            {formatCost(activeCost ? activeCost.value : totalOperationalCostUSD)}
+                          </span>
+                          {activeCost && (
+                            <span className="text-[11px] font-mono font-semibold text-[#087F5B]">
+                              [{activeCost.percentage.toFixed(1)}%]
+                            </span>
+                          )}
+                        </motion.div>
+                      </AnimatePresence>
+                    }
                   />
-                </PieChart>
-              </ResponsiveContainer>
+                );
+              })()}
             </div>
           </div>
 
@@ -794,8 +832,12 @@ export default function Costs() {
           {categoryBreakdown.map((cat, idx) => (
             <div
               key={cat.name}
+              onMouseEnter={() => setHoveredCostCategory(cat.name)}
+              onMouseLeave={() => setHoveredCostCategory(null)}
               style={staggerStyle(350 + idx * 42, 240)}
-              className="bg-white rounded-xl border border-[#E8ECE8] p-4 shadow-xs flex flex-col justify-between hover:border-[#D0D7D0] transition-colors"
+              className={`bg-white rounded-xl border p-4 shadow-xs flex flex-col justify-between transition-colors ${
+                hoveredCostCategory === cat.name ? 'border-[#087F5B] bg-[#EAF5EF]/20' : 'border-[#E8ECE8] hover:border-[#D0D7D0]'
+              }`}
             >
               <div>
                 <div className="flex items-center justify-between mb-1.5">
@@ -840,58 +882,33 @@ export default function Costs() {
       <div className="bg-white rounded-xl border border-[#E8ECE8] shadow-xs overflow-hidden" style={staggerStyle(440, 260)}>
         {/* Navigation Tabs */}
         <div className="flex border-b border-[#EDF0ED] px-4 pt-3 gap-6 overflow-x-auto bg-[#FAFAFA]">
-          <button
-            onClick={() => {
-              if (activeTab !== 'overview') playSound('interface.tabSelect');
-              setActiveTab('overview');
-            }}
-            className={`pb-3 text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors border-b-2 whitespace-nowrap ${
-              activeTab === 'overview'
-                ? 'border-[#087F5B] text-[#087F5B]'
-                : 'border-transparent text-[#737B75] hover:text-[#171C19]'
-            }`}
-          >
-            <Layers size={14} /> Telemetry Overview
-          </button>
-          <button
-            onClick={() => {
-              if (activeTab !== 'voice') playSound('interface.tabSelect');
-              setActiveTab('voice');
-            }}
-            className={`pb-3 text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors border-b-2 whitespace-nowrap ${
-              activeTab === 'voice'
-                ? 'border-[#087F5B] text-[#087F5B]'
-                : 'border-transparent text-[#737B75] hover:text-[#171C19]'
-            }`}
-          >
-            <Phone size={14} /> Voice Usage & Telephony Details
-          </button>
-          <button
-            onClick={() => {
-              if (activeTab !== 'llm') playSound('interface.tabSelect');
-              setActiveTab('llm');
-            }}
-            className={`pb-3 text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors border-b-2 whitespace-nowrap ${
-              activeTab === 'llm'
-                ? 'border-[#087F5B] text-[#087F5B]'
-                : 'border-transparent text-[#737B75] hover:text-[#171C19]'
-            }`}
-          >
-            <Cpu size={14} /> LLM Token Inferences
-          </button>
-          <button
-            onClick={() => {
-              if (activeTab !== 'whatsapp') playSound('interface.tabSelect');
-              setActiveTab('whatsapp');
-            }}
-            className={`pb-3 text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors border-b-2 whitespace-nowrap ${
-              activeTab === 'whatsapp'
-                ? 'border-[#087F5B] text-[#087F5B]'
-                : 'border-transparent text-[#737B75] hover:text-[#171C19]'
-            }`}
-          >
-            <MessageSquare size={14} /> WhatsApp Messaging
-          </button>
+          {(
+            [
+              { key: 'overview', label: 'Telemetry Overview', icon: Layers },
+              { key: 'voice', label: 'Voice Usage & Telephony Details', icon: Phone },
+              { key: 'llm', label: 'LLM Token Inferences', icon: Cpu },
+              { key: 'whatsapp', label: 'WhatsApp Messaging', icon: MessageSquare },
+            ] as Array<{ key: CostsTab; label: string; icon: React.ComponentType<{ size?: number }> }>
+          ).map((tabItem) => {
+            const Icon = tabItem.icon;
+            const isActive = activeTab === tabItem.key;
+            return (
+              <Link
+                key={tabItem.key}
+                to={buildTabUrl('/costs', tabItem.key, searchParams, ['tab'])}
+                onClick={() => {
+                  if (!isActive) playSound('interface.tabSelect');
+                }}
+                className={`pb-3 text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors border-b-2 whitespace-nowrap ${
+                  isActive
+                    ? 'border-[#087F5B] text-[#087F5B]'
+                    : 'border-transparent text-[#737B75] hover:text-[#171C19]'
+                }`}
+              >
+                <Icon size={14} /> {tabItem.label}
+              </Link>
+            );
+          })}
         </div>
 
         <div key={activeTab} className="p-5" style={staggerStyle(40, 220)}>

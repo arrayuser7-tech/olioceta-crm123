@@ -10,6 +10,7 @@ import {
   type CostEntry,
 } from '../../src/types';
 import { getTimeBasedLeadStatus, resolveLeadStatus } from '../../src/utils/leadStatus';
+import { findMatchingLead } from '../../src/utils/entityMatching';
 
 const router = Router();
 
@@ -50,8 +51,8 @@ router.get('/calls', requireAnyAuth(['calls:read', 'calls:ingest']), async (req,
     if (search && typeof search === 'string') {
       const q = search.toLowerCase();
       calls = calls.filter(c =>
-        c.customerName.toLowerCase().includes(q) ||
-        c.phoneNumber.includes(q) ||
+        (c.customerName || '').toLowerCase().includes(q) ||
+        (c.phoneNumber || '').includes(q) ||
         (c.transcript && c.transcript.toLowerCase().includes(q))
       );
     }
@@ -280,9 +281,14 @@ router.post('/calls/ingest', requireAnyAuth(['calls:ingest']), async (req, res) 
     const rawProvider = typeof body.provider === 'string' ? body.provider.trim() : 'vapi';
     const providerLabel = formatProviderName(rawProvider);
 
-    // 1. Find or create matching Lead by phone
+    // 1. Find or create matching Lead using strict Name + Phone (or phone-only ONLY if caller name is generic placeholder)
     const leads = await db.getLeads();
-    let lead = leads.find(l => l.phone.replace(/\D/g, '') === phone.replace(/\D/g, ''));
+    let lead = findMatchingLead(leads, {
+      leadId: typeof body.leadId === 'string' ? body.leadId : undefined,
+      name: customerName,
+      phone,
+      allowPhoneOnlyWhenNameGeneric: true,
+    });
 
     if (!lead) {
       const newLead: Lead = {
@@ -322,6 +328,8 @@ router.post('/calls/ingest', requireAnyAuth(['calls:ingest']), async (req, res) 
         id: `apt-${Date.now()}`,
         leadId: lead.id,
         customerName: lead.name,
+        customerPhone: lead.phone || phone,
+        customerEmail: lead.email || undefined,
         type: apt.type || 'Consultation',
         date: apt.date,
         time: apt.time,
@@ -333,6 +341,7 @@ router.post('/calls/ingest', requireAnyAuth(['calls:ingest']), async (req, res) 
         reminders: [
           { date: apt.date, method: 'SMS', status: 'scheduled' },
         ],
+        isDeleted: false,
       };
       const savedApt = await db.insertAppointment(newApt);
       linkedAppointmentId = savedApt.id;
@@ -347,7 +356,7 @@ router.post('/calls/ingest', requireAnyAuth(['calls:ingest']), async (req, res) 
       const newHistory = history.includes('meeting_booked') ? history : [...history, 'meeting_booked' as const];
       const bookedLead = await db.updateLead(lead.id, {
         status: nextStatus,
-        pipelineStage: 'meeting_booked',
+        pipelineStage: lead.pipelineStage === 'deal_won' ? 'deal_won' : 'meeting_booked',
         stageHistory: newHistory,
         lastActivity: callDateIso,
         nextAction: `${newApt.type} on ${newApt.date} at ${newApt.time}`,
@@ -576,7 +585,14 @@ router.post('/calls/ingest', requireAnyAuth(['calls:ingest']), async (req, res) 
       type: 'call',
       description: `AI ${callRecord.direction} call completed (${callRecord.duration}s, ${callRecord.outcome}) with ${callRecord.customerName}`,
       date: callDateIso,
-      metadata: { callId: savedCall.id, externalCallId, aiAgent: callRecord.aiAgent, cost: callRecord.cost },
+      metadata: {
+        callId: savedCall.id,
+        externalCallId,
+        aiAgent: callRecord.aiAgent,
+        cost: callRecord.cost,
+        customerName: callRecord.customerName,
+        customerPhone: callRecord.phoneNumber,
+      },
     };
     await db.insertActivity(act);
 

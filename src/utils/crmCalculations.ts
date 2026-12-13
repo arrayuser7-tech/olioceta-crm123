@@ -1,5 +1,11 @@
-import type { Deal, Lead } from '@/types';
+import type { Appointment, Call, Conversation, Deal, Lead } from '@/types';
 import { parseLocalDate } from './dateFilters';
+import {
+  doesAppointmentBelongToLead,
+  doesCallBelongToLead,
+  doesConversationBelongToLead,
+  doesDealBelongToLead,
+} from './entityMatching';
 
 /**
  * Calculates total generated revenue from won deals.
@@ -106,6 +112,30 @@ export function getRevenueChartData(
     return buildWeeklySeriesForMonth(now.getFullYear(), now.getMonth());
   }
 
+  if (period === 'last_30_days') {
+    const startDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29, 0, 0, 0, 0);
+    const endDate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+    const startMid = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate(), 12, 0, 0, 0).getTime();
+    const weeks = [
+      { month: 'Week 1', contractValue: 0 },
+      { month: 'Week 2', contractValue: 0 },
+      { month: 'Week 3', contractValue: 0 },
+      { month: 'Week 4', contractValue: 0 },
+    ];
+
+    wonDeals.forEach(d => {
+      const dt = parseLocalDate(d.closedDate || d.createdDate);
+      if (dt && dt >= startDate && dt <= endDate) {
+        const dtMid = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate(), 12, 0, 0, 0).getTime();
+        const daysOffset = Math.round((dtMid - startMid) / 86_400_000);
+        const weekIndex = Math.min(Math.max(Math.floor(daysOffset / 7), 0), 3);
+        weeks[weekIndex].contractValue += Number(d.contractValue) || 0;
+      }
+    });
+
+    return weeks;
+  }
+
   if (period === 'prior_month' || period === 'previous_month') {
     const priorDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
     return buildWeeklySeriesForMonth(priorDate.getFullYear(), priorDate.getMonth());
@@ -168,19 +198,41 @@ export function getRevenueChartData(
 }
 
 /**
- * Counts leads that are in or have passed through the 'contacted' pipeline stage.
+ * Counts leads with actual outreach/engagement on Calls, Messages, Meetings, or Deals pages.
+ * Never reads pipelineStage or stageHistory.
  */
-export function getContactedLeads(leads: Lead[]): number {
-  return leads.filter(
-    l => l.pipelineStage === 'contacted' || (Array.isArray(l.stageHistory) && l.stageHistory.includes('contacted'))
+export function getContactedLeads(
+  leads: Lead[],
+  entities: {
+    calls?: Call[];
+    conversations?: Conversation[];
+    appointments?: Appointment[];
+    deals?: Deal[];
+  } = {},
+): number {
+  const { calls = [], conversations = [], appointments = [], deals = [] } = entities;
+  return leads.filter(l =>
+    calls.some(c => doesCallBelongToLead(c, l)) ||
+    conversations.some(conv => doesConversationBelongToLead(conv, l)) ||
+    appointments.some(a => doesAppointmentBelongToLead(a, l)) ||
+    deals.some(d => doesDealBelongToLead(d, l, appointments))
   ).length;
 }
 
 /**
- * Counts leads that are in or have passed through the 'follow_up' pipeline stage.
+ * Counts leads currently in follow-up based on active pending Deals or rescheduled/pending Meetings.
+ * Never reads pipelineStage or stageHistory.
  */
-export function getFollowUpLeads(leads: Lead[]): number {
-  return leads.filter(
-    l => l.pipelineStage === 'follow_up' || (Array.isArray(l.stageHistory) && l.stageHistory.includes('follow_up'))
+export function getFollowUpLeads(
+  leads: Lead[],
+  entities: {
+    appointments?: Appointment[];
+    deals?: Deal[];
+  } = {},
+): number {
+  const { appointments = [], deals = [] } = entities;
+  return leads.filter(l =>
+    deals.some(d => d.status === 'pending' && doesDealBelongToLead(d, l, appointments)) ||
+    appointments.some(a => a.status === 'no_show' && doesAppointmentBelongToLead(a, l))
   ).length;
 }

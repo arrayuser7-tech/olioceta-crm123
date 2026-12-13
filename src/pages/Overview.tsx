@@ -1,23 +1,31 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  LineChart, Line, BarChart, Bar, PieChart, Pie, Cell,
+  BarChart, Bar, Cell,
   XAxis, YAxis, Tooltip, CartesianGrid, ResponsiveContainer, LabelList,
 } from 'recharts';
+import { motion, AnimatePresence } from 'framer-motion';
 import {
   Users, Calendar, Phone, CheckCircle2, Clock, Flame, Snowflake, Sun,
   ChevronDown, Sparkles, ArrowUpRight, ChevronRight, Mail, Tag, MapPin,
   Check, XCircle,
 } from 'lucide-react';
 import { Modal, StatusBadge } from '@/components/ui';
+import { PeakChart } from '@/components/ui/peak-chart';
+import { DonutChart } from '@/components/ui/donut-chart';
 import { SkeletonLines } from '@/components/ui/xevrion-loader-set';
 import { AnimatedNumber, staggerStyle, rowStaggerStyle } from '@/components/AnimatedNumber';
 import type { Lead, Appointment, LeadTemperature, AppointmentStatus } from '@/types';
 import { useCRM } from '@/context/CRMContext';
 import {
   getTotalWonRevenue, getWonDeals, getPendingPipelineValue,
-  getConversionRate, getRevenueChartData,
+  getConversionRate,
 } from '@/utils/crmCalculations';
+import {
+  buildRevenuePeakSeries,
+  mapTimePeriodToPeakPeriod,
+  type PeakPeriod,
+} from '@/utils/crmChartSeries';
 import {
   useReactiveNow,
   parseLocalDate,
@@ -27,28 +35,13 @@ import {
   filterCostsByPeriod,
   getFilteredCostsData,
 } from '@/utils/dateFilters';
+import {
+  doesAppointmentBelongToLead,
+  doesCallBelongToLead,
+  doesConversationBelongToLead,
+  doesDealBelongToLead,
+} from '@/utils/entityMatching';
 import { playSound } from '@/services/audio/AudioManager';
-
-// ─── Design Tokens ───
-const THEME = {
-  bg: '#F5F6F4',
-  card: '#FFFFFF',
-  textPrimary: '#171C19',
-  textSecondary: '#737B75',
-  textMuted: '#9AA19B',
-  emerald: '#087F5B',
-  emeraldDeep: '#075C46',
-  emeraldSoft: '#EAF5EF',
-  border: '#E8ECE8',
-  divider: '#EDF0ED',
-  positive: '#16865D',
-  warning: '#B7791F',
-  warningSoft: '#FBF4E8',
-  danger: '#C44D4D',
-  dangerSoft: '#FAEEEE',
-  info: '#4778A8',
-  infoSoft: '#EEF3F8',
-};
 
 // Refined charts palette
 const SOURCE_PALETTE = ['#087F5B', '#4778A8', '#B7791F', '#737B75', '#16865D', '#9AA19B'];
@@ -178,6 +171,8 @@ export default function Overview() {
   const { state, dispatch } = useCRM();
   const navigate = useNavigate();
   const [dateRange, setDateRange] = useState('current_month');
+  const [revPeakPeriod, setRevPeakPeriod] = useState<PeakPeriod>(() => mapTimePeriodToPeakPeriod('current_month'));
+  const [hoveredSource, setHoveredSource] = useState<string | null>(null);
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
   const [selectedAppointmentId, setSelectedAppointmentId] = useState<string | null>(null);
 
@@ -255,8 +250,12 @@ export default function Overview() {
   const totalExpenses = useMemo(() => periodCosts.reduce((sum, c) => sum + (c.amount || 0), 0), [periodCosts]);
   const conversionRate = useMemo(() => getConversionRate(wonDeals.length, periodLeads.length), [wonDeals.length, periodLeads.length]);
 
-  const revenueData = useMemo(() => getRevenueChartData(state.deals, dateRange, now), [state.deals, dateRange, now]);
   const costsData = useMemo(() => getFilteredCostsData(dateRange, state.costs, now), [dateRange, state.costs, now]);
+
+  const revenuePeak = useMemo(
+    () => buildRevenuePeakSeries(state.deals, revPeakPeriod, now, dateRange),
+    [state.deals, revPeakPeriod, now, dateRange],
+  );
 
   // Compute live acquisition sources strictly from period-filtered leads
   const leadsBySource = useMemo(() => {
@@ -289,20 +288,41 @@ export default function Overview() {
       .sort((a, b) => b.count - a.count);
   }, [periodLeads]);
 
-  // Funnel based on period-filtered leads, appointments, and won deals
+  const sourceDonutData = useMemo(
+    () =>
+      leadsBySource.map((item, i) => ({
+        label: item.source,
+        value: item.count,
+        percentage: item.percentage,
+        color: SOURCE_PALETTE[i % SOURCE_PALETTE.length],
+      })),
+    [leadsBySource],
+  );
+
+  const activeSourceSegment = useMemo(
+    () => sourceDonutData.find((s) => s.label === hoveredSource) || null,
+    [sourceDonutData, hoveredSource],
+  );
+
+  // Funnel strictly derived from operational page records (Leads, Calls, Messages, Meetings, Deals)
   const funnelData = useMemo(() => {
     const totalLeads = periodLeads.length;
+
     const contactedLeads = periodLeads.filter(l =>
-      l.pipelineStage !== 'leads' || !['new', 'regular'].includes(l.status) || (l.stageHistory && l.stageHistory.length > 1)
+      state.calls.some(c => doesCallBelongToLead(c, l)) ||
+      state.conversations.some(conv => doesConversationBelongToLead(conv, l)) ||
+      state.appointments.some(a => doesAppointmentBelongToLead(a, l)) ||
+      state.deals.some(d => doesDealBelongToLead(d, l, state.appointments))
     ).length;
 
     const respondedLeads = periodLeads.filter(l =>
-      ['booked', 'dealed', 'won'].includes(l.status) ||
-      ['responded', 'follow_up', 'meeting_booked', 'deal_won'].includes(l.pipelineStage) ||
-      (l.stageHistory && l.stageHistory.some(s => ['responded', 'meeting_booked', 'deal_won'].includes(s)))
+      state.calls.some(c => c.outcome === 'answered' && doesCallBelongToLead(c, l)) ||
+      state.conversations.some(conv => doesConversationBelongToLead(conv, l) && (conv.messages || []).some(m => m.direction === 'inbound')) ||
+      state.appointments.some(a => doesAppointmentBelongToLead(a, l)) ||
+      state.deals.some(d => doesDealBelongToLead(d, l, state.appointments))
     ).length;
 
-    const apptCount = periodAppointments.length;
+    const apptCount = periodAppointments.filter(a => a.status !== 'cancelled').length;
     const wonCount = wonDeals.length;
 
     return [
@@ -312,7 +332,7 @@ export default function Overview() {
       { stage: 'Meeting Booked', count: apptCount },
       { stage: 'Deal Won', count: wonCount },
     ];
-  }, [periodLeads, periodAppointments.length, wonDeals.length]);
+  }, [periodLeads, periodAppointments, wonDeals.length, state.calls, state.conversations, state.appointments, state.deals]);
 
   const recentLeads = useMemo(() => {
     const oneDayAgo = new Date(liveTimeNow.getTime() - 24 * 60 * 60 * 1000);
@@ -415,12 +435,16 @@ export default function Overview() {
             <select
               value={dateRange}
               onChange={e => {
-                setDateRange(e.target.value);
+                const next = e.target.value;
+                const mapped = mapTimePeriodToPeakPeriod(next);
+                setDateRange(next);
+                setRevPeakPeriod(mapped);
                 playSound('charts.dateRange');
               }}
               className="text-xs font-medium text-[#171C19] bg-white border border-[#E8ECE8] rounded-lg px-3 py-1.5 pr-7 appearance-none cursor-pointer focus:outline-none focus:border-[#087F5B] transition-colors"
             >
               <option value="current_month">Current Month ({currentMonthLabel})</option>
+              <option value="last_30_days">Last 30 Days</option>
               <option value="prior_month">Prior Month ({priorMonthLabel})</option>
               <option value="last_quarter">Last 90 Days</option>
               <option value="year_to_date">Year to Date ({currentYearLabel})</option>
@@ -436,7 +460,7 @@ export default function Overview() {
         <div
           onClick={() => {
             playSound('interface.buttonSecondary');
-            navigate(`/deals?status=won&period=${dateRange}`);
+            navigate(`/deals/won?period=${dateRange}`);
           }}
           style={
             playEntrance
@@ -474,7 +498,7 @@ export default function Overview() {
         <div
           onClick={() => {
             playSound('interface.buttonSecondary');
-            navigate(`/deals?status=pending&period=${dateRange}`);
+            navigate(`/deals/pending?period=${dateRange}`);
           }}
           style={
             playEntrance
@@ -571,7 +595,7 @@ export default function Overview() {
 
         {/* Deals Won */}
         <div
-          onClick={() => navigate(`/deals?status=won&period=${dateRange}`)}
+          onClick={() => navigate(`/deals/won?period=${dateRange}`)}
           style={
             playEntrance
               ? { animation: 'dash-card-enter 250ms cubic-bezier(0.22, 1, 0.36, 1) calc(var(--dash-metric-base) + 90ms) both' }
@@ -659,9 +683,52 @@ export default function Overview() {
         </div>
       </div>
 
-      {/* ─── Analytics / Charts Grid ─── */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {/* Chart 1: Revenue Trajectory Trend */}
+      {/* ─── Revenue Trajectory PeakChart (Full Desktop Width) ─── */}
+      {chartsReady && !state.isLoading ? (
+        <PeakChart
+          accent="#087F5B"
+          data={revenuePeak.data}
+          labels={revenuePeak.labels}
+          value={revenuePeak.value}
+          valuePrefix="$"
+          valueSuffix=""
+          decimals={0}
+          title="Revenue Trajectory"
+          subtitle="Closed-won contract value achieved across CRM periods"
+          caption={revenuePeak.caption}
+          updatedText={revenuePeak.updatedText}
+          trend={revenuePeak.trend}
+          period={revPeakPeriod}
+          onPeriodChange={(p) => {
+            playSound('charts.dateRange');
+            setRevPeakPeriod(p as PeakPeriod);
+          }}
+          onHeaderClick={() => {
+            playSound('interface.buttonSecondary');
+            navigate(`/deals/won?period=${dateRange}`);
+          }}
+          headerTooltip="Click to view all closed-won deals"
+          headerActions={
+            <button
+              type="button"
+              onClick={() => {
+                playSound('interface.buttonSecondary');
+                navigate(`/analytics?section=revenue&period=${dateRange}`);
+              }}
+              className="inline-flex items-center gap-1 text-[11px] font-medium text-[#075C46] bg-[#EAF5EF] hover:bg-[#087F5B] hover:text-white px-2.5 py-1.5 rounded-lg border border-[#087F5B]/20 transition-colors cursor-pointer"
+            >
+              <span>Analytics</span>
+              <ArrowUpRight size={12} />
+            </button>
+          }
+          formatValue={(v) => fmt(v)}
+          style={
+            playEntrance
+              ? { animation: 'dash-card-enter 260ms cubic-bezier(0.22, 1, 0.36, 1) var(--dash-chart1-delay) both' }
+              : staggerStyle(310, 260)
+          }
+        />
+      ) : (
         <div
           className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-[0_1px_3px_rgba(23,28,25,0.02)]"
           style={
@@ -670,75 +737,25 @@ export default function Overview() {
               : staggerStyle(310, 260)
           }
         >
-          <div
-            onClick={() => navigate(`/analytics?section=revenue&period=${dateRange}`)}
-            className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 mb-3 border-b border-[#EDF0ED] cursor-pointer group"
-            title="Click to view full Revenue Analytics"
-          >
+          <div className="flex items-center justify-between pb-4 mb-4 border-b border-[#EDF0ED]">
             <div>
-              <h3 className="text-sm font-semibold text-[#171C19] group-hover:text-[#087F5B] transition-colors flex items-center gap-1.5">
-                Revenue Trajectory
-                <ArrowUpRight size={13} className="text-[#9AA19B] group-hover:text-[#087F5B] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
-              </h3>
-              <p className="text-xs text-[#737B75] mt-0.5">Closed-won contract value achieved across time periods</p>
-            </div>
-            <div className="flex items-center gap-3 text-[11px] text-[#737B75]">
-              <span className="flex items-center gap-1.5">
-                <span className="w-2.5 h-0.5 bg-[#087F5B] rounded-full inline-block" />
-                Revenue Generated
-              </span>
+              <h3 className="text-sm font-semibold text-[#171C19]">Revenue Trajectory</h3>
+              <p className="text-xs text-[#737B75] mt-0.5">Closed-won contract value achieved across CRM periods</p>
             </div>
           </div>
-
-          <div
-            className="h-64 cursor-pointer"
-            onClick={() => navigate(`/deals?status=won&period=${dateRange}`)}
-            title="Click chart to inspect Won Deals"
-          >
-            {chartsReady && !state.isLoading ? (
-              <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={revenueData} margin={{ top: 10, right: 15, bottom: 5, left: 5 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#EDF0ED" vertical={false} />
-                  <XAxis
-                    dataKey="month"
-                    tick={{ fontSize: 11, fill: '#737B75' }}
-                    axisLine={{ stroke: '#E8ECE8' }}
-                    tickLine={false}
-                  />
-                  <YAxis
-                    tick={{ fontSize: 11, fill: '#737B75' }}
-                    axisLine={false}
-                    tickLine={false}
-                    tickFormatter={v => `$${(v / 1000).toFixed(0)}k`}
-                  />
-                  <Tooltip content={<CustomChartTooltip />} />
-                  <Line
-                    type="monotone"
-                    dataKey="contractValue"
-                    name="Revenue Generated"
-                    stroke="#087F5B"
-                    strokeWidth={2.5}
-                    dot={{ r: 3.5, fill: '#087F5B' }}
-                    activeDot={{ r: 6 }}
-                    animationBegin={0}
-                    animationDuration={360}
-                    animationEasing="ease-out"
-                  />
-                </LineChart>
-              </ResponsiveContainer>
-            ) : (
-              <div className="flex h-full flex-col justify-center px-2">
-                <SkeletonLines
-                  label="Loading revenue chart"
-                  done={chartsReady && !state.isLoading}
-                  lines={4}
-                  widths={["w-1/3", "w-full", "w-5/6", "w-2/3"]}
-                />
-              </div>
-            )}
+          <div className="h-60 flex flex-col justify-center px-2">
+            <SkeletonLines
+              label="Loading revenue chart"
+              done={chartsReady && !state.isLoading}
+              lines={4}
+              widths={["w-1/3", "w-full", "w-5/6", "w-2/3"]}
+            />
           </div>
         </div>
+      )}
 
+      {/* ─── Breakdown Charts Grid ─── */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Chart 2: Leads by Source */}
         <div
           className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-[0_1px_3px_rgba(23,28,25,0.02)]"
@@ -782,36 +799,46 @@ export default function Overview() {
             </div>
           ) : (
             <div className="min-h-[260px] sm:h-64 flex flex-col sm:flex-row items-center gap-4 sm:gap-6 py-2">
-              <div className="w-full sm:w-1/2 h-48 sm:h-full cursor-pointer shrink-0" title="Click slice to filter leads by source">
+              <div className="w-full sm:w-1/2 h-48 sm:h-full flex items-center justify-center shrink-0" title="Click segment to filter leads by source">
                 {chartsReady ? (
-                  <ResponsiveContainer width="100%" height="100%">
-                    <PieChart>
-                      <Pie
-                        data={leadsBySource}
-                        dataKey="count"
-                        nameKey="source"
-                        cx="50%"
-                        cy="50%"
-                        outerRadius={75}
-                        innerRadius={46}
-                        paddingAngle={2}
-                        animationBegin={40}
-                        animationDuration={360}
-                        animationEasing="ease-out"
-                        onClick={(entry: any) => {
-                          if (entry && entry.source) {
-                            playSound('charts.pointSelect');
-                            navigate(`/leads?source=${getSourceKey(entry.source)}&period=${dateRange}`);
-                          }
-                        }}
-                      >
-                        {leadsBySource.map((_, i) => (
-                          <Cell key={i} fill={SOURCE_PALETTE[i % SOURCE_PALETTE.length]} />
-                        ))}
-                      </Pie>
-                      <Tooltip content={<CustomChartTooltip />} />
-                    </PieChart>
-                  </ResponsiveContainer>
+                  <DonutChart
+                    data={sourceDonutData}
+                    size={184}
+                    strokeWidth={22}
+                    animationDuration={0.85}
+                    animationDelayPerSegment={0.05}
+                    highlightOnHover={true}
+                    activeSegmentLabel={hoveredSource}
+                    onSegmentHover={(seg) => setHoveredSource(seg?.label ?? null)}
+                    onSegmentClick={(seg) => {
+                      playSound('charts.pointSelect');
+                      navigate(`/leads?source=${getSourceKey(seg.label)}&period=${dateRange}`);
+                    }}
+                    centerContent={
+                      <AnimatePresence mode="wait">
+                        <motion.div
+                          key={activeSourceSegment?.label || 'total-leads'}
+                          initial={{ opacity: 0, scale: 0.92 }}
+                          animate={{ opacity: 1, scale: 1 }}
+                          exit={{ opacity: 0, scale: 0.92 }}
+                          transition={{ duration: 0.16, ease: 'easeOut' }}
+                          className="flex flex-col items-center justify-center text-center px-1"
+                        >
+                          <span className="text-[10px] font-medium uppercase tracking-wider text-[#737B75] truncate max-w-[105px]">
+                            {activeSourceSegment ? activeSourceSegment.label : 'Total Leads'}
+                          </span>
+                          <span className="text-2xl font-bold font-mono tabular-nums text-[#171C19] leading-tight mt-0.5">
+                            {activeSourceSegment ? activeSourceSegment.value : periodLeads.length}
+                          </span>
+                          {activeSourceSegment && (
+                            <span className="text-[11px] font-mono font-semibold text-[#087F5B]">
+                              [{activeSourceSegment.percentage}%]
+                            </span>
+                          )}
+                        </motion.div>
+                      </AnimatePresence>
+                    }
+                  />
                 ) : (
                   <div className="flex h-full items-center justify-center px-4">
                     <SkeletonLines label="Loading acquisition chart" lines={3} />
@@ -819,11 +846,13 @@ export default function Overview() {
                 )}
               </div>
 
-              {/* Custom Clean Legend List (Clickable rows, responsive wrap) */}
+              {/* Custom Clean Legend List (Clickable rows, hover-synced with DonutChart) */}
               <div className="w-full sm:w-1/2 space-y-1 text-xs">
                 {chartsReady ? leadsBySource.map((item, i) => (
                   <div
                     key={item.source}
+                    onMouseEnter={() => setHoveredSource(item.source)}
+                    onMouseLeave={() => setHoveredSource(null)}
                     onClick={() => {
                       playSound('charts.pointSelect');
                       navigate(`/leads?source=${getSourceKey(item.source)}&period=${dateRange}`);
@@ -835,15 +864,17 @@ export default function Overview() {
                           }
                         : rowStaggerStyle(i, 410, 35, 8, 200)
                     }
-                    className="flex items-center justify-between py-1.5 px-2 rounded-lg hover:bg-[#F5F6F4] border-b border-[#EDF0ED] last:border-0 cursor-pointer group transition-colors"
+                    className={`flex items-center justify-between py-1.5 px-2 rounded-lg border-b border-[#EDF0ED] last:border-0 cursor-pointer group transition-colors ${
+                      hoveredSource === item.source ? 'bg-[#EAF5EF]/70' : 'hover:bg-[#F5F6F4]'
+                    }`}
                     title={`Filter leads by ${item.source}`}
                   >
                     <span className="flex items-center gap-2 text-[#737B75] group-hover:text-[#171C19] transition-colors min-w-0">
                       <span
-                        className="w-2 h-2 rounded-full shrink-0"
+                        className="w-2.5 h-2.5 rounded-full shrink-0"
                         style={{ backgroundColor: SOURCE_PALETTE[i % SOURCE_PALETTE.length] }}
                       />
-                      <span className="truncate">{item.source}</span>
+                      <span className="truncate font-medium">{item.source}</span>
                     </span>
                     <span className="font-mono text-[#171C19] font-medium ml-2 flex items-center gap-1 group-hover:text-[#087F5B] shrink-0">
                       {item.count} <span className="text-[#9AA19B] font-normal text-[11px]">({item.percentage}%)</span>
@@ -859,13 +890,107 @@ export default function Overview() {
         
         </div>
 
-        {/* Chart 3: Monthly Costs */}
+        {/* Chart 3: Lead Conversion Funnel */}
         <div
           className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-[0_1px_3px_rgba(23,28,25,0.02)]"
           style={
             playEntrance
-              ? { animation: 'dash-card-enter 260ms cubic-bezier(0.22, 1, 0.36, 1) var(--dash-lower-delay) both' }
+              ? { animation: 'dash-card-enter 260ms cubic-bezier(0.22, 1, 0.36, 1) calc(var(--dash-lower-delay) + 60ms) both' }
               : staggerStyle(415, 260)
+          }
+        >
+          <div className="flex items-center justify-between pb-4 mb-3 border-b border-[#EDF0ED]">
+            <div
+              onClick={() => navigate(`/analytics?section=funnel&period=${dateRange}`)}
+              className="cursor-pointer group"
+              title="Click to open Conversion Funnel Analytics"
+            >
+              <h3 className="text-sm font-semibold text-[#171C19] group-hover:text-[#087F5B] transition-colors flex items-center gap-1.5">
+                Conversion Funnel
+                <ArrowUpRight size={13} className="text-[#9AA19B] group-hover:text-[#087F5B] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
+              </h3>
+              <p className="text-xs text-[#737B75] mt-0.5">Live progression across Leads, Meetings, and Deals</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => navigate(`/analytics?section=funnel&period=${dateRange}`)}
+              className="text-[11px] font-semibold text-[#16865D] bg-[#EAF5EF] hover:bg-[#087F5B] hover:text-white px-2.5 py-1 rounded-lg border border-[#087F5B]/20 transition-all cursor-pointer"
+              title="Open Funnel Analytics"
+            >
+              {conversionRate.toFixed(1)}% Overall Win →
+            </button>
+          </div>
+
+          <div className="h-64 cursor-pointer" title="Click any stage bar to open corresponding view">
+            {chartsReady && !state.isLoading ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={funnelData} layout="vertical" margin={{ top: 5, right: 35, bottom: 5, left: 15 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#EDF0ED" horizontal={false} />
+                  <XAxis
+                    type="number"
+                    tick={{ fontSize: 11, fill: '#737B75' }}
+                    axisLine={{ stroke: '#E8ECE8' }}
+                    tickLine={false}
+                    allowDecimals={false}
+                  />
+                  <YAxis
+                    type="category"
+                    dataKey="stage"
+                    tick={{ fontSize: 11, fill: '#171C19' }}
+                    axisLine={false}
+                    tickLine={false}
+                    width={110}
+                  />
+                  <Tooltip content={<FunnelTooltip />} />
+                  <Bar
+                    dataKey="count"
+                    name="Count"
+                    radius={[0, 4, 4, 0]}
+                    barSize={22}
+                    animationDuration={420}
+                    className="cursor-pointer"
+                    onClick={(entry: any) => {
+                      if (!entry) return;
+                      playSound('charts.pointSelect');
+                      const stage = entry.stage;
+                      if (stage === 'Leads') navigate(`/leads?period=${dateRange}`);
+                      else if (stage === 'Contacted') navigate('/calls');
+                      else if (stage === 'Responded') navigate(`/leads?period=${dateRange}`);
+                      else if (stage === 'Meeting Booked') navigate(`/meetings?period=${dateRange}`);
+                      else if (stage === 'Deal Won') navigate(`/deals/won?period=${dateRange}`);
+                    }}
+                  >
+                    <LabelList
+                      dataKey="count"
+                      position="right"
+                      fill="#737B75"
+                      fontSize={11}
+                      fontWeight={600}
+                      offset={8}
+                      formatter={(val: any) => `${val}`}
+                    />
+                    {funnelData.map((_, i) => {
+                      const barColors = ['#087F5B', '#16865D', '#4778A8', '#B7791F', '#075C46'];
+                      return <Cell key={i} fill={barColors[i % barColors.length]} />;
+                    })}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="flex h-full flex-col justify-center px-2">
+                <SkeletonLines label="Loading conversion funnel" lines={4} widths={["w-full", "w-4/5", "w-3/5", "w-2/5"]} />
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Chart 4: Monthly Costs */}
+        <div
+          className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-[0_1px_3px_rgba(23,28,25,0.02)] lg:col-span-2"
+          style={
+            playEntrance
+              ? { animation: 'dash-card-enter 260ms cubic-bezier(0.22, 1, 0.36, 1) var(--dash-lower-delay) both' }
+              : staggerStyle(460, 260)
           }
         >
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 mb-3 border-b border-[#EDF0ED]">
@@ -947,99 +1072,6 @@ export default function Overview() {
             ) : (
               <div className="flex h-full flex-col justify-center px-2">
                 <SkeletonLines label="Loading operating expenses chart" lines={4} widths={["w-2/5", "w-full", "w-4/5", "w-3/5"]} />
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Chart 4: Lead Conversion Funnel */}
-        <div
-          className="bg-white rounded-xl border border-[#E8ECE8] p-5 shadow-[0_1px_3px_rgba(23,28,25,0.02)]"
-          style={
-            playEntrance
-              ? { animation: 'dash-card-enter 260ms cubic-bezier(0.22, 1, 0.36, 1) calc(var(--dash-lower-delay) + 60ms) both' }
-              : staggerStyle(460, 260)
-          }
-        >
-          <div className="flex items-center justify-between pb-4 mb-3 border-b border-[#EDF0ED]">
-            <div
-              onClick={() => navigate('/pipeline')}
-              className="cursor-pointer group"
-              title="Click to open Sales Pipeline"
-            >
-              <h3 className="text-sm font-semibold text-[#171C19] group-hover:text-[#087F5B] transition-colors flex items-center gap-1.5">
-                Conversion Funnel
-                <ArrowUpRight size={13} className="text-[#9AA19B] group-hover:text-[#087F5B] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
-              </h3>
-              <p className="text-xs text-[#737B75] mt-0.5">Stage volume and progression count</p>
-            </div>
-            <button
-              type="button"
-              onClick={() => navigate('/pipeline')}
-              className="text-[11px] font-semibold text-[#16865D] bg-[#EAF5EF] hover:bg-[#087F5B] hover:text-white px-2.5 py-1 rounded-lg border border-[#087F5B]/20 transition-all cursor-pointer"
-              title="Open Sales Pipeline"
-            >
-              {conversionRate.toFixed(1)}% Overall Win →
-            </button>
-          </div>
-
-          <div className="h-64 cursor-pointer" title="Click any stage bar to open corresponding view">
-            {chartsReady && !state.isLoading ? (
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={funnelData} layout="vertical" margin={{ top: 5, right: 35, bottom: 5, left: 15 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#EDF0ED" horizontal={false} />
-                  <XAxis
-                    type="number"
-                    tick={{ fontSize: 11, fill: '#737B75' }}
-                    axisLine={{ stroke: '#E8ECE8' }}
-                    tickLine={false}
-                    allowDecimals={false}
-                  />
-                  <YAxis
-                    type="category"
-                    dataKey="stage"
-                    tick={{ fontSize: 11, fill: '#171C19' }}
-                    axisLine={false}
-                    tickLine={false}
-                    width={110}
-                  />
-                  <Tooltip content={<FunnelTooltip />} />
-                  <Bar
-                    dataKey="count"
-                    name="Count"
-                    radius={[0, 4, 4, 0]}
-                    barSize={22}
-                    animationDuration={420}
-                    className="cursor-pointer"
-                    onClick={(entry: any) => {
-                      if (!entry) return;
-                      playSound('charts.pointSelect');
-                      const stage = entry.stage;
-                      if (stage === 'Leads') navigate(`/leads?period=${dateRange}`);
-                      else if (stage === 'Contacted' || stage === 'Responded') navigate('/pipeline');
-                      else if (stage === 'Meeting Booked') navigate(`/meetings?period=${dateRange}`);
-                      else if (stage === 'Deal Won') navigate(`/deals?status=won&period=${dateRange}`);
-                    }}
-                  >
-                    <LabelList
-                      dataKey="count"
-                      position="right"
-                      fill="#737B75"
-                      fontSize={11}
-                      fontWeight={600}
-                      offset={8}
-                      formatter={(val: any) => `${val}`}
-                    />
-                    {funnelData.map((_, i) => {
-                      const barColors = ['#087F5B', '#16865D', '#4778A8', '#B7791F', '#075C46'];
-                      return <Cell key={i} fill={barColors[i % barColors.length]} />;
-                    })}
-                  </Bar>
-                </BarChart>
-              </ResponsiveContainer>
-            ) : (
-              <div className="flex h-full flex-col justify-center px-2">
-                <SkeletonLines label="Loading conversion funnel" lines={4} widths={["w-full", "w-4/5", "w-3/5", "w-2/5"]} />
               </div>
             )}
           </div>
@@ -1283,9 +1315,9 @@ export default function Overview() {
                   <Tag size={14} />
                 </div>
                 <div className="min-w-0">
-                  <span className="text-[10px] text-[#737B75] uppercase font-semibold tracking-wider block">Pipeline Stage</span>
-                  <span className="text-xs font-medium text-[#171C19] capitalize truncate block">
-                    {(activeLead.pipelineStage || 'leads').replace(/_/g, ' ')}
+                  <span className="text-[10px] text-[#737B75] uppercase font-semibold tracking-wider block">Meetings & Deals</span>
+                  <span className="text-xs font-medium text-[#171C19] truncate block">
+                    {state.appointments.filter(a => doesAppointmentBelongToLead(a, activeLead)).length} Meetings · {state.deals.filter(d => doesDealBelongToLead(d, activeLead, state.appointments)).length} Deals
                   </span>
                 </div>
               </div>

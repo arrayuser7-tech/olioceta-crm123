@@ -6,6 +6,7 @@ export type LeadTemperature = 'hot' | 'warm' | 'cold';
 export type PipelineStage = 'leads' | 'contacted' | 'responded' | 'follow_up' | 'meeting_booked' | 'deal_won';
 export type TimePeriod =
   | 'current_month'
+  | 'last_30_days'
   | 'prior_month'
   | 'previous_month'
   | 'last_quarter'
@@ -60,6 +61,8 @@ export interface Appointment {
   outcome?: string;
   dealId?: string;
   reminders: { date: string; method: string; status: string }[];
+  createdAt?: string;
+  updatedAt?: string;
   isDeleted?: boolean;
   deletedAt?: string;
 }
@@ -71,6 +74,7 @@ export interface Deal {
   leadId: string;
   appointmentId?: string;
   customerName: string;
+  customerPhone?: string;
   contractValue: number;
   status: DealStatus;
   lossReason?: string;
@@ -127,6 +131,7 @@ export interface Message {
   id: string;
   leadId: string;
   customerName: string;
+  customerPhone?: string;
   channel: MessageChannel;
   direction: 'inbound' | 'outbound';
   content: string;
@@ -138,6 +143,7 @@ export interface Conversation {
   id: string;
   leadId: string;
   customerName: string;
+  customerPhone?: string;
   channel: MessageChannel;
   messages: Message[];
   lastMessageDate: string;

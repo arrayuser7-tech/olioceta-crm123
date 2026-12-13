@@ -17,6 +17,8 @@ import {
 } from '../utils/soundEffects';
 import { playSound } from '@/services/audio/AudioManager';
 import { IndeterminateBar } from '@/components/ui/xevrion-loader-set';
+import { Toast } from '@/components/ui';
+import { getSubPageLabel } from '@/utils/tabRouting';
 
 const navItems = [
   { path: '/', icon: LayoutDashboard, label: 'Dashboard' },
@@ -33,7 +35,7 @@ const navItems = [
 ];
 
 export default function AppShell() {
-  const { dispatch, state } = useCRM();
+  const { dispatch, state, syncIfIdle } = useCRM();
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -42,6 +44,14 @@ export default function AppShell() {
   const playEntrance = state.playDashboardEntrance;
   const dashboardAudioTriggeredRef = useRef(false);
   const dashboardStopTimerRef = useRef<number | null>(null);
+  const prevPathRef = useRef(location.pathname);
+
+  useEffect(() => {
+    if (prevPathRef.current !== location.pathname) {
+      prevPathRef.current = location.pathname;
+      syncIfIdle();
+    }
+  }, [location.pathname, syncIfIdle]);
 
   useEffect(() => {
     if (state.isLoading) {
@@ -97,6 +107,7 @@ export default function AppShell() {
     if (item.path === '/') return location.pathname === '/';
     return location.pathname.startsWith(item.path);
   });
+  const subPageLabel = getSubPageLabel(location.pathname, location.search);
 
   return (
     <div className={`flex h-screen bg-[#F5F6F4] overflow-hidden text-[#171C19] ${playEntrance ? 'dash-entrance-root' : ''}`}>
@@ -346,8 +357,16 @@ export default function AppShell() {
             >
               <Menu size={18} />
             </button>
-            <h1 className="text-sm font-semibold text-[#171C19] tracking-tight">
-              {currentPage?.label || 'Dashboard'}
+            <h1 className="text-sm font-semibold text-[#171C19] tracking-tight flex items-center gap-2 min-w-0">
+              <span className="truncate">{currentPage?.label || 'Dashboard'}</span>
+              {subPageLabel && (
+                <>
+                  <span className="text-[#9AA19B] font-normal">/</span>
+                  <span className="text-xs font-medium text-[#075C46] bg-[#EAF5EF] border border-[#087F5B]/15 px-2 py-0.5 rounded-md truncate">
+                    {subPageLabel}
+                  </span>
+                </>
+              )}
             </h1>
           </div>
           <div className="flex items-center gap-2.5">
@@ -376,6 +395,13 @@ export default function AppShell() {
           </div>
         </main>
       </div>
+      {state.error && (
+        <Toast
+          message={state.error}
+          type="error"
+          onClose={() => dispatch({ type: 'SET_SYNC_ERROR', error: null })}
+        />
+      )}
     </div>
   );
 }

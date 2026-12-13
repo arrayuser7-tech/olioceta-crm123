@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { Link, Navigate, useParams, useSearchParams } from 'react-router-dom';
 import { useCRM } from '@/context/CRMContext';
+import { SETTINGS_TABS, resolveTabWithFallback, type SettingsTab } from '@/utils/tabRouting';
 import {
   Building2,
   Clock,
@@ -77,26 +79,22 @@ const OPTIONAL_SUBTLE_CUES: Array<{ name: SoundName; label: string; description:
 
 export default function Settings() {
   const { state, dispatch } = useCRM();
+  const { tab: routeTab } = useParams<{ tab?: string }>();
+  const [searchParams] = useSearchParams();
+  const tabParam = searchParams.get('tab');
 
-  // Active section tab
-  const [activeSection, setActiveSection] = useState<
-    'branding' | 'hours' | 'profile' | 'appointments' | 'security' | 'notifications' | 'sound' | 'apikeys'
-  >('branding');
+  const { activeTab: activeSection, isInvalidRouteTab } = resolveTabWithFallback(
+    SETTINGS_TABS,
+    'branding',
+    routeTab,
+    tabParam,
+  );
 
   const [audioSettings, setAudioSettings] = useState<AudioSettings>(() => getAudioSettings());
 
   useEffect(() => {
     return subscribeAudioSettings(setAudioSettings);
   }, []);
-
-  const handleSelectSection = (
-    next: 'branding' | 'hours' | 'profile' | 'appointments' | 'security' | 'notifications' | 'sound' | 'apikeys',
-  ) => {
-    if (activeSection !== next) {
-      playSound('interface.tabSelect');
-    }
-    setActiveSection(next);
-  };
 
   // API Keys state
   const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([]);
@@ -128,8 +126,12 @@ export default function Settings() {
 
   useEffect(() => {
     if (activeSection === 'apikeys') {
-      loadApiKeys();
+      const timer = window.setTimeout(() => {
+        void loadApiKeys();
+      }, 0);
+      return () => window.clearTimeout(timer);
     }
+    return undefined;
   }, [activeSection]);
 
   const handleCreateApiKey = async (e: React.FormEvent) => {
@@ -478,6 +480,10 @@ export default function Settings() {
     }
   };
 
+  if (!routeTab || isInvalidRouteTab) {
+    return <Navigate to={`/settings/${activeSection}`} replace />;
+  }
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -490,86 +496,37 @@ export default function Settings() {
 
       {/* Main Settings Navigation Tabs */}
       <div className="flex border-b border-surface-200 gap-6 overflow-x-auto" style={staggerStyle(65, 250)}>
-        <button
-          onClick={() => handleSelectSection('branding')}
-          className={`pb-3 text-sm font-semibold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap border-b-2 ${
-            activeSection === 'branding'
-              ? 'border-primary-600 text-primary-600'
-              : 'border-transparent text-surface-500 hover:text-surface-800'
-          }`}
-        >
-          <Palette size={16} /> Business Branding
-        </button>
-        <button
-          onClick={() => handleSelectSection('hours')}
-          className={`pb-3 text-sm font-semibold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap border-b-2 ${
-            activeSection === 'hours'
-              ? 'border-primary-600 text-primary-600'
-              : 'border-transparent text-surface-500 hover:text-surface-800'
-          }`}
-        >
-          <Clock size={16} /> Business Hours
-        </button>
-        <button
-          onClick={() => handleSelectSection('profile')}
-          className={`pb-3 text-sm font-semibold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap border-b-2 ${
-            activeSection === 'profile'
-              ? 'border-primary-600 text-primary-600'
-              : 'border-transparent text-surface-500 hover:text-surface-800'
-          }`}
-        >
-          <Building2 size={16} /> Business Profile
-        </button>
-        <button
-          onClick={() => handleSelectSection('appointments')}
-          className={`pb-3 text-sm font-semibold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap border-b-2 ${
-            activeSection === 'appointments'
-              ? 'border-primary-600 text-primary-600'
-              : 'border-transparent text-surface-500 hover:text-surface-800'
-          }`}
-        >
-          <Calendar size={16} /> Booking & Availability
-        </button>
-        <button
-          onClick={() => handleSelectSection('security')}
-          className={`pb-3 text-sm font-semibold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap border-b-2 ${
-            activeSection === 'security'
-              ? 'border-primary-600 text-primary-600'
-              : 'border-transparent text-surface-500 hover:text-surface-800'
-          }`}
-        >
-          <Lock size={16} /> PIN & Security
-        </button>
-        <button
-          onClick={() => handleSelectSection('notifications')}
-          className={`pb-3 text-sm font-semibold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap border-b-2 ${
-            activeSection === 'notifications'
-              ? 'border-primary-600 text-primary-600'
-              : 'border-transparent text-surface-500 hover:text-surface-800'
-          }`}
-        >
-          <Bell size={16} /> Alerts & Notifications
-        </button>
-        <button
-          onClick={() => handleSelectSection('sound')}
-          className={`pb-3 text-sm font-semibold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap border-b-2 ${
-            activeSection === 'sound'
-              ? 'border-primary-600 text-primary-600'
-              : 'border-transparent text-surface-500 hover:text-surface-800'
-          }`}
-        >
-          <Volume2 size={16} /> Sound & Audio
-        </button>
-        <button
-          onClick={() => handleSelectSection('apikeys')}
-          className={`pb-3 text-sm font-semibold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap border-b-2 ${
-            activeSection === 'apikeys'
-              ? 'border-primary-600 text-primary-600'
-              : 'border-transparent text-surface-500 hover:text-surface-800'
-          }`}
-        >
-          <Key size={16} /> API Keys & Webhooks
-        </button>
+        {(
+          [
+            { key: 'branding', label: 'Business Branding', icon: Palette },
+            { key: 'hours', label: 'Business Hours', icon: Clock },
+            { key: 'profile', label: 'Business Profile', icon: Building2 },
+            { key: 'appointments', label: 'Booking & Availability', icon: Calendar },
+            { key: 'security', label: 'PIN & Security', icon: Lock },
+            { key: 'notifications', label: 'Alerts & Notifications', icon: Bell },
+            { key: 'sound', label: 'Sound & Audio', icon: Volume2 },
+            { key: 'apikeys', label: 'API Keys & Webhooks', icon: Key },
+          ] as Array<{ key: SettingsTab; label: string; icon: React.ComponentType<{ size?: number }> }>
+        ).map((tabItem) => {
+          const Icon = tabItem.icon;
+          const isActive = activeSection === tabItem.key;
+          return (
+            <Link
+              key={tabItem.key}
+              to={`/settings/${tabItem.key}`}
+              onClick={() => {
+                if (!isActive) playSound('interface.tabSelect');
+              }}
+              className={`pb-3 text-sm font-semibold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap border-b-2 ${
+                isActive
+                  ? 'border-primary-600 text-primary-600'
+                  : 'border-transparent text-surface-500 hover:text-surface-800'
+              }`}
+            >
+              <Icon size={16} /> {tabItem.label}
+            </Link>
+          );
+        })}
       </div>
 
       {/* SECTION: Business Branding */}

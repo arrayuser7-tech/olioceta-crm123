@@ -2,13 +2,14 @@ import { Router } from 'express';
 import { db } from '../db';
 import { requireAnyAuth, type AuthenticatedRequest } from '../middleware/auth';
 import { buildOutboxEvent, outboxDispatcher } from '../services/outbox.service';
-import type { Deal, ActivityEvent, DealStatus } from '../../src/types';
+import type { Deal, ActivityEvent, DealStatus, Lead } from '../../src/types';
 import { resolveLeadStatus } from '../../src/utils/leadStatus';
+import { findMatchingLead, doesDealBelongToLead, phonesMatch } from '../../src/utils/entityMatching';
 
 const router = Router();
 
 const ALLOWED_DEAL_FIELDS = [
-  'leadId', 'appointmentId', 'customerName', 'contractValue',
+  'leadId', 'appointmentId', 'customerName', 'customerPhone', 'contractValue',
   'potentialValue', 'status', 'lossReason', 'aiSummary',
   'createdDate', 'closedDate', 'followUpDate',
 ];
@@ -27,7 +28,7 @@ router.get('/deals', requireAnyAuth(['deals:read', 'deals:write']), async (req, 
 // Create deal / job
 router.post('/deals', requireAnyAuth(['deals:write']), async (req: AuthenticatedRequest, res) => {
   const body = req.body;
-  if (!body.customerName) {
+  if (!body.customerName || !String(body.customerName).trim()) {
     return res.status(400).json({ error: 'Validation Error', message: 'customerName is required.' });
   }
 
@@ -35,17 +36,110 @@ router.post('/deals', requireAnyAuth(['deals:write']), async (req: Authenticated
     const now = new Date().toISOString();
     const today = now.split('T')[0];
     const isWon = body.status === 'won';
+    const name = String(body.customerName).trim();
+    const phone = String(body.customerPhone || body.phone || '').trim();
+
+    const [allLeads, allAppointments] = await Promise.all([
+      db.getLeads(true),
+      db.getAppointments(false),
+    ]);
+
+    const linkedApt = body.appointmentId
+      ? allAppointments.find(a => a.id === body.appointmentId && !a.isDeleted)
+      : undefined;
+
+    let matchedLead: Lead | undefined;
+    let resolvedLeadId = body.leadId || '';
+
+    if (resolvedLeadId) {
+      const explicitLead = allLeads.find(l => l.id === resolvedLeadId && !l.isDeleted);
+      if (explicitLead) {
+        if (phone && explicitLead.phone && !phonesMatch(phone, explicitLead.phone)) {
+          matchedLead = findMatchingLead(allLeads, { name, phone });
+          if (!matchedLead) {
+            return res.status(400).json({
+              error: 'Lead Mismatch',
+              message: `Lead "${resolvedLeadId}" phone does not match "${phone}".`,
+            });
+          }
+          resolvedLeadId = matchedLead.id;
+        } else {
+          matchedLead = explicitLead;
+          resolvedLeadId = explicitLead.id;
+        }
+      } else if (linkedApt) {
+        matchedLead = findMatchingLead(allLeads, {
+          leadId: linkedApt.leadId,
+          name: linkedApt.customerName,
+          phone: linkedApt.customerPhone || phone,
+        });
+        resolvedLeadId = matchedLead?.id || linkedApt.leadId || '';
+      } else {
+        matchedLead = findMatchingLead(allLeads, { name, phone });
+        if (matchedLead) {
+          resolvedLeadId = matchedLead.id;
+        } else {
+          return res.status(400).json({
+            error: 'Invalid leadId',
+            message: `Lead "${resolvedLeadId}" does not exist. Provide a valid leadId or Name + Phone.`,
+          });
+        }
+      }
+    } else if (linkedApt) {
+      matchedLead = findMatchingLead(allLeads, {
+        leadId: linkedApt.leadId,
+        name: linkedApt.customerName,
+        phone: linkedApt.customerPhone || phone,
+      });
+      resolvedLeadId = matchedLead?.id || linkedApt.leadId || '';
+    } else {
+      matchedLead = findMatchingLead(allLeads, { name, phone });
+      if (matchedLead) {
+        resolvedLeadId = matchedLead.id;
+      } else if (phone) {
+        // Auto-create a lead when a valid Name + Phone is supplied for a brand-new customer deal
+        const dealStatus = (body.status || 'pending') as DealStatus;
+        const newLead: Lead = {
+          id: `lead-${Date.now()}`,
+          name,
+          phone,
+          email: body.customerEmail || '',
+          source: 'manual',
+          status: dealStatus === 'won' ? 'won' : dealStatus === 'lost' ? 'lost' : 'dealed',
+          temperature: dealStatus === 'won' ? 'hot' : 'warm',
+          pipelineStage: dealStatus === 'won' ? 'deal_won' : 'follow_up',
+          stageHistory: dealStatus === 'won' ? ['leads', 'deal_won'] : ['leads', 'follow_up'],
+          dateReceived: now,
+          lastActivity: now,
+          aiSummary: `Auto-created lead from deal creation.`,
+          notes: [],
+          firstTouchSource: 'manual',
+          lastTouchSource: 'manual',
+          isDeleted: false,
+        };
+        matchedLead = await db.insertLead(newLead);
+        resolvedLeadId = matchedLead.id;
+      } else {
+        return res.status(400).json({
+          error: 'Validation Error',
+          message: 'Customer phone number or linked lead/appointment is required so deals never connect by name alone.',
+        });
+      }
+    }
+
+    const resolvedPhone = phone || matchedLead?.phone || linkedApt?.customerPhone || undefined;
 
     const newDeal: Deal = {
       id: body.id || `deal-${Date.now()}`,
-      leadId: body.leadId || '',
-      appointmentId: body.appointmentId || undefined,
-      customerName: body.customerName.trim(),
+      leadId: resolvedLeadId,
+      appointmentId: linkedApt?.id || body.appointmentId || undefined,
+      customerName: name,
+      customerPhone: resolvedPhone,
       contractValue: Number(body.contractValue || 0),
       potentialValue: Number(body.potentialValue || body.contractValue || 0),
       status: (body.status || 'pending') as DealStatus,
       lossReason: body.lossReason || undefined,
-      aiSummary: body.aiSummary || `Deal created for ${body.customerName}`,
+      aiSummary: body.aiSummary || `Deal created for ${name}`,
       createdDate: body.createdDate || today,
       closedDate: isWon ? (body.closedDate || today) : undefined,
       followUpDate: body.followUpDate || undefined,
@@ -63,35 +157,43 @@ router.post('/deals', requireAnyAuth(['deals:write']), async (req: Authenticated
 
     const saved = await db.saveDealWithOutbox(newDeal, outboxEvent);
 
-    if (saved.leadId) {
-      const [allLeads, allApts, allDeals] = await Promise.all([
-        db.getLeads(true),
-        db.getAppointments(false),
-        db.getDeals(false),
-      ]);
-      const lead = allLeads.find(l => l.id === saved.leadId);
-      if (lead && !lead.isDeleted) {
-        const nextStatus = resolveLeadStatus(lead, allApts, allDeals, { forceFromEntities: true });
-        const history = lead.stageHistory || [lead.pipelineStage];
-        const newHistory = isWon && !history.includes('deal_won')
-          ? [...history, 'deal_won' as const]
-          : history;
-        await db.updateLead(saved.leadId, {
-          status: nextStatus,
-          ...(isWon ? { pipelineStage: 'deal_won', stageHistory: newHistory } : {}),
-          lastActivity: now,
-        });
-      }
+    const [freshLeads, freshApts, freshDeals] = await Promise.all([
+      db.getLeads(true),
+      db.getAppointments(false),
+      db.getDeals(false),
+    ]);
+    const affectedLeads = freshLeads.filter(l =>
+      !l.isDeleted && (l.id === saved.leadId || doesDealBelongToLead(saved, l, freshApts))
+    );
 
+    for (const lead of affectedLeads) {
+      const nextStatus = resolveLeadStatus(lead, freshApts, freshDeals, { forceFromEntities: true });
+      const history = lead.stageHistory || [lead.pipelineStage];
+      const newHistory = isWon && !history.includes('deal_won')
+        ? [...history, 'deal_won' as const]
+        : history;
+      await db.updateLead(lead.id, {
+        status: nextStatus,
+        ...(isWon ? { pipelineStage: 'deal_won', stageHistory: newHistory } : {}),
+        lastActivity: now,
+      });
+    }
+
+    if (saved.leadId || affectedLeads[0]) {
       const act: ActivityEvent = {
         id: `act-${Date.now()}`,
-        leadId: saved.leadId,
+        leadId: saved.leadId || affectedLeads[0].id,
         type: 'deal',
         description: isWon
           ? `Deal finalized as WON for ${newDeal.customerName} ($${newDeal.contractValue.toLocaleString()})`
           : `Deal created for ${newDeal.customerName} (${newDeal.status})`,
         date: now,
-        metadata: { dealId: saved.id, value: newDeal.contractValue },
+        metadata: {
+          dealId: saved.id,
+          value: newDeal.contractValue,
+          customerName: saved.customerName,
+          customerPhone: saved.customerPhone,
+        },
       };
       await db.insertActivity(act);
     }
@@ -143,38 +245,38 @@ router.patch('/deals/:id', requireAnyAuth(['deals:write']), async (req: Authenti
 
     const saved = await db.saveDealWithOutbox(updatedDeal, outboxEvent);
 
-    if (saved.leadId) {
-      const now = new Date().toISOString();
-      const [allLeads, allApts, allDeals] = await Promise.all([
-        db.getLeads(true),
-        db.getAppointments(false),
-        db.getDeals(false),
-      ]);
-      const lead = allLeads.find(l => l.id === saved.leadId);
-      if (lead && !lead.isDeleted) {
-        const nextStatus = resolveLeadStatus(lead, allApts, allDeals, { forceFromEntities: true });
-        const history = lead.stageHistory || [lead.pipelineStage];
-        if (saved.status === 'won') {
-          const newHistory = history.includes('deal_won') ? history : [...history, 'deal_won' as const];
-          await db.updateLead(saved.leadId, {
-            status: nextStatus,
-            pipelineStage: 'deal_won',
-            stageHistory: newHistory,
-            lastActivity: now,
-          });
-        } else if (lead.pipelineStage === 'deal_won') {
-          const prevStage = history.filter(s => s !== 'deal_won').slice(-1)[0] || 'meeting_booked';
-          await db.updateLead(saved.leadId, {
-            status: nextStatus,
-            pipelineStage: prevStage as any,
-            lastActivity: now,
-          });
-        } else if (lead.status !== nextStatus) {
-          await db.updateLead(saved.leadId, {
-            status: nextStatus,
-            lastActivity: now,
-          });
-        }
+    const now = new Date().toISOString();
+    const [allLeads, allApts, allDeals] = await Promise.all([
+      db.getLeads(true),
+      db.getAppointments(false),
+      db.getDeals(false),
+    ]);
+    const affectedLeads = allLeads.filter(l =>
+      !l.isDeleted && (l.id === saved.leadId || doesDealBelongToLead(saved, l, allApts))
+    );
+    for (const lead of affectedLeads) {
+      const nextStatus = resolveLeadStatus(lead, allApts, allDeals, { forceFromEntities: true });
+      const history = lead.stageHistory || [lead.pipelineStage];
+      if (saved.status === 'won') {
+        const newHistory = history.includes('deal_won') ? history : [...history, 'deal_won' as const];
+        await db.updateLead(lead.id, {
+          status: nextStatus,
+          pipelineStage: 'deal_won',
+          stageHistory: newHistory,
+          lastActivity: now,
+        });
+      } else if (lead.pipelineStage === 'deal_won') {
+        const prevStage = history.filter(s => s !== 'deal_won').slice(-1)[0] || 'meeting_booked';
+        await db.updateLead(lead.id, {
+          status: nextStatus,
+          pipelineStage: prevStage as any,
+          lastActivity: now,
+        });
+      } else if (lead.status !== nextStatus) {
+        await db.updateLead(lead.id, {
+          status: nextStatus,
+          lastActivity: now,
+        });
       }
     }
 
@@ -212,8 +314,12 @@ router.delete('/deals/:id', requireAnyAuth(['deals:write']), async (req: Authent
 
     await db.softDeleteWithOutbox('deals', id, outboxEvent);
 
-    if (existing.leadId) {
-      await db.syncLeadLifecycleStatus(existing.leadId, { forceFromEntities: true });
+    const [allLeads, allApts] = await Promise.all([db.getLeads(true), db.getAppointments(false)]);
+    const affectedLeads = allLeads.filter(l =>
+      !l.isDeleted && (l.id === existing.leadId || doesDealBelongToLead(existing, l, allApts))
+    );
+    for (const lead of affectedLeads) {
+      await db.syncLeadLifecycleStatus(lead.id, { forceFromEntities: true });
     }
 
     if (isManual) {

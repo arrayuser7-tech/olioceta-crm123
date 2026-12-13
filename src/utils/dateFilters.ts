@@ -121,6 +121,17 @@ export function getDateRange(
         label: `Current Month (${monthLabel} ${currentYear})`,
       };
     }
+    case 'last_30_days': {
+      const startDate = new Date(currentYear, currentMonth, now.getDate() - 29, 0, 0, 0, 0);
+      const endDate = new Date(currentYear, currentMonth, now.getDate(), 23, 59, 59, 999);
+      const startLabel = startDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+      const endLabel = endDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+      return {
+        start: startDate,
+        end: endDate,
+        label: `Last 30 Days (${startLabel}–${endLabel})`,
+      };
+    }
     case 'prior_month':
     case 'previous_month': {
       const priorDate = new Date(currentYear, currentMonth - 1, 1);

@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useCRM } from '@/context/CRMContext';
+import { LEADS_TABS, buildTabUrl, resolveTabWithFallback } from '@/utils/tabRouting';
 import {
   StatusBadge,
   SearchInput,
@@ -29,6 +30,8 @@ import {
   ArrowUpRight,
   Filter,
   X,
+  FileCheck,
+  PhoneCall,
 } from 'lucide-react';
 import type { Lead, LeadSource, LeadStatus, LeadTemperature } from '@/types';
 import { playSound } from '@/services/audio/AudioManager';
@@ -38,6 +41,13 @@ import {
   getTimeBasedLeadStatus,
   normalizeExplicitLeadStatus,
 } from '@/utils/leadStatus';
+import {
+  findMatchingLead,
+  doesActivityBelongToLead,
+  doesAppointmentBelongToLead,
+  doesDealBelongToLead,
+  doesCallBelongToLead,
+} from '@/utils/entityMatching';
 
 function relativeTime(dateStr: string): string {
   const diffMs = Date.now() - new Date(dateStr).getTime();
@@ -65,6 +75,8 @@ function formatSource(source: LeadSource): string {
 
 export default function Leads() {
   const { state, dispatch } = useCRM();
+  const { tab: routeTab } = useParams<{ tab?: string }>();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const sourceParam = searchParams.get('source');
   const statusParam = searchParams.get('status');
@@ -72,9 +84,14 @@ export default function Leads() {
   const filterParam = searchParams.get('filter');
   const periodParam = searchParams.get('period');
 
+  const { activeTab, isInvalidRouteTab } = resolveTabWithFallback(
+    LEADS_TABS,
+    'all',
+    routeTab,
+  );
+
   // Search & Filter state
   const [searchQuery, setSearchQuery] = useState('');
-  const [activeTab, setActiveTab] = useState('all');
   const [sourceFilter, setSourceFilter] = useState<string>(() => sourceParam || 'all');
   const [statusFilter, setStatusFilter] = useState<string>(() => statusParam || 'all');
 
@@ -164,9 +181,19 @@ export default function Leads() {
 
   const handleAddLead = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newLead.name || !newLead.phone) {
+    if (!newLead.name.trim() || !newLead.phone.trim()) {
       playSound('notifications.actionUnavailable');
       setToastMessage('Name and phone number are required');
+      return;
+    }
+
+    const existingSameContact = findMatchingLead(state.leads, {
+      name: newLead.name.trim(),
+      phone: newLead.phone.trim(),
+    });
+    if (existingSameContact) {
+      playSound('notifications.actionUnavailable');
+      setToastMessage(`A lead for ${existingSameContact.name} (${existingSameContact.phone}) already exists.`);
       return;
     }
 
@@ -267,6 +294,10 @@ export default function Leads() {
     setToastMessage(`Exported ${state.leads.length} leads to CSV`);
   };
 
+  if (isInvalidRouteTab) {
+    return <Navigate to={buildTabUrl('/leads', 'all', searchParams)} replace />;
+  }
+
   return (
     <div className="space-y-6">
       {/* Page Header Actions */}
@@ -325,7 +356,7 @@ export default function Leads() {
               setSearchParams({}, { replace: true });
               setSourceFilter('all');
               setStatusFilter('all');
-              setActiveTab('all');
+              navigate('/leads/all', { replace: true });
             }}
             className="text-xs font-semibold text-[#087F5B] hover:text-[#075C46] underline flex items-center gap-1 cursor-pointer"
           >
@@ -340,7 +371,12 @@ export default function Leads() {
         className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white p-3 rounded-2xl border border-surface-200/60 shadow-xs"
         style={staggerStyle(80, 260)}
       >
-        <TabGroup tabs={tabs} activeTab={activeTab} onChange={setActiveTab} />
+        <TabGroup
+          tabs={tabs}
+          activeTab={activeTab}
+          onChange={() => {}}
+          getTabHref={(key) => buildTabUrl('/leads', key, searchParams)}
+        />
 
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="w-full sm:w-64">
@@ -401,9 +437,9 @@ export default function Leads() {
                 onClick={() => {
                   playSound('interface.buttonSecondary');
                   setSearchQuery('');
-                  setActiveTab('all');
                   setSourceFilter('all');
                   setStatusFilter('all');
+                  navigate('/leads/all', { replace: true });
                 }}
                 className="btn-secondary mt-2 text-xs"
               >
@@ -598,9 +634,16 @@ export default function Leads() {
                     Activity Timeline
                   </h4>
                   <div className="space-y-3">
-                    {state.activities
-                      .filter(a => a.leadId === selectedLead.id)
-                      .map(act => (
+                    {(() => {
+                      const matchedActivities = state.activities.filter(a =>
+                        doesActivityBelongToLead(a, selectedLead)
+                      );
+                      if (matchedActivities.length === 0) {
+                        return (
+                          <p className="text-xs text-surface-400 italic">No past recorded activities for this lead.</p>
+                        );
+                      }
+                      return matchedActivities.map(act => (
                         <div key={act.id} className="flex items-start gap-2.5 text-xs">
                           <div className="w-2 h-2 rounded-full bg-primary-500 mt-1.5 flex-shrink-0" />
                           <div className="flex-1">
@@ -615,10 +658,8 @@ export default function Leads() {
                             </span>
                           </div>
                         </div>
-                      ))}
-                    {state.activities.filter(a => a.leadId === selectedLead.id).length === 0 && (
-                      <p className="text-xs text-surface-400 italic">No past recorded activities for this lead.</p>
-                    )}
+                      ));
+                    })()}
                   </div>
                 </div>
               </div>
@@ -708,6 +749,60 @@ export default function Leads() {
                   <span className="text-xs font-semibold text-amber-800 block mb-0.5">Recommended Next Action:</span>
                   <p className="text-xs text-amber-900">{selectedLead.nextAction || 'None specified'}</p>
                 </div>
+
+                {/* Linked Page Records (Name + Phone Matched) */}
+                {(() => {
+                  const linkedMeetings = state.appointments.filter(
+                    a => !a.isDeleted && doesAppointmentBelongToLead(a, selectedLead)
+                  );
+                  const linkedDeals = state.deals.filter(
+                    d => !d.isDeleted && doesDealBelongToLead(d, selectedLead, state.appointments)
+                  );
+                  const linkedCalls = state.calls.filter(c => doesCallBelongToLead(c, selectedLead));
+                  return (
+                    <div className="border border-surface-200/70 rounded-xl p-4 space-y-2 bg-surface-50/50">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-surface-500">
+                        Linked Operations (Name + Phone Verified)
+                      </h4>
+                      <div className="grid grid-cols-3 gap-2 text-center pt-1">
+                        <div className="p-2 rounded-lg bg-white border border-surface-200/70">
+                          <span className="text-[10px] text-surface-400 uppercase flex items-center justify-center gap-1">
+                            <Calendar size={11} /> Meetings
+                          </span>
+                          <span className="text-sm font-bold font-mono text-surface-900 block mt-0.5">
+                            {linkedMeetings.length}
+                          </span>
+                        </div>
+                        <div className="p-2 rounded-lg bg-white border border-surface-200/70">
+                          <span className="text-[10px] text-surface-400 uppercase flex items-center justify-center gap-1">
+                            <FileCheck size={11} /> Deals
+                          </span>
+                          <span className="text-sm font-bold font-mono text-surface-900 block mt-0.5">
+                            {linkedDeals.length}
+                          </span>
+                        </div>
+                        <div className="p-2 rounded-lg bg-white border border-surface-200/70">
+                          <span className="text-[10px] text-surface-400 uppercase flex items-center justify-center gap-1">
+                            <PhoneCall size={11} /> Calls
+                          </span>
+                          <span className="text-sm font-bold font-mono text-surface-900 block mt-0.5">
+                            {linkedCalls.length}
+                          </span>
+                        </div>
+                      </div>
+                      {linkedMeetings[0] && (
+                        <p className="text-[11px] text-surface-600 pt-1">
+                          Latest Meeting: <strong>{linkedMeetings[0].type}</strong> ({linkedMeetings[0].date} · {linkedMeetings[0].status})
+                        </p>
+                      )}
+                      {linkedDeals[0] && (
+                        <p className="text-[11px] text-surface-600">
+                          Latest Deal: <strong className="uppercase">{linkedDeals[0].status}</strong> (${(linkedDeals[0].status === 'won' ? linkedDeals[0].contractValue : linkedDeals[0].potentialValue || 0).toLocaleString()})
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             </div>
 

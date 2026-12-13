@@ -4,6 +4,8 @@ import { requireAnyAuth, type AuthenticatedRequest } from '../middleware/auth';
 import { buildOutboxEvent, outboxDispatcher } from '../services/outbox.service';
 import type { Appointment, ActivityEvent, AppointmentStatus, Lead } from '../../src/types';
 import { resolveLeadStatus } from '../../src/utils/leadStatus';
+import { findMatchingLead, phonesMatch, doesAppointmentBelongToLead } from '../../src/utils/entityMatching';
+import { computeNextLeadPipelineState } from '../../src/utils/appointmentLifecycle';
 
 const router = Router();
 
@@ -13,6 +15,62 @@ const ALLOWED_APPT_FIELDS = [
   'assignedTechnician', 'location', 'address', 'status',
   'notes', 'outcome', 'dealId', 'reminders',
 ];
+
+const VALID_APPOINTMENT_STATUSES = new Set<string>(['upcoming', 'completed', 'cancelled', 'no_show']);
+
+function isValidIsoDateStr(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return false;
+  const [y, m, d] = trimmed.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+function buildAppointmentActivity(
+  saved: Appointment,
+  action: 'booked' | 'rescheduled' | 'cancelled' | 'completed' | 'no_show' | 'updated' | 'deleted',
+  now: string,
+  previous?: { date?: string; time?: string },
+): ActivityEvent {
+  let description = `Appointment updated: ${saved.type} on ${saved.date} at ${saved.time}`;
+  if (action === 'booked') {
+    description = `Appointment scheduled: ${saved.type} on ${saved.date} at ${saved.time}`;
+  } else if (action === 'rescheduled') {
+    const prevPart = previous?.date && previous?.time
+      ? ` from ${previous.date} ${previous.time}`
+      : '';
+    description = `Appointment rescheduled: ${saved.type} moved${prevPart} to ${saved.date} at ${saved.time}`;
+  } else if (action === 'cancelled') {
+    description = `Appointment cancelled: ${saved.type} (was ${saved.date} at ${saved.time})`;
+  } else if (action === 'completed') {
+    description = `Appointment completed: ${saved.type} (${saved.date} at ${saved.time})`;
+  } else if (action === 'no_show') {
+    description = `Appointment marked no-show: ${saved.type} (${saved.date} at ${saved.time})`;
+  } else if (action === 'deleted') {
+    description = `Appointment removed: ${saved.type} (${saved.date} at ${saved.time})`;
+  }
+
+  return {
+    id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    leadId: saved.leadId || saved.id,
+    type: 'appointment',
+    description,
+    date: now,
+    metadata: {
+      appointmentId: saved.id,
+      action,
+      status: saved.status,
+      date: saved.date,
+      time: saved.time,
+      previousDate: previous?.date,
+      previousTime: previous?.time,
+      assignedTo: saved.assignedTo,
+      customerName: saved.customerName,
+      customerPhone: saved.customerPhone,
+    },
+  };
+}
 
 // List appointments (excludes soft-deleted rows by default)
 router.get('/appointments', requireAnyAuth(['appointments:read', 'appointments:write']), async (req, res) => {
@@ -40,22 +98,141 @@ router.post('/appointments', requireAnyAuth(['appointments:write']), async (req:
   if (!body.customerName || !body.date || !body.time) {
     return res.status(400).json({ error: 'Validation Error', message: 'customerName, date, and time are required.' });
   }
+  if (!isValidIsoDateStr(body.date)) {
+    return res.status(400).json({ error: 'Validation Error', message: 'date must be a valid YYYY-MM-DD calendar date.' });
+  }
+  if (typeof body.time !== 'string' || !body.time.trim()) {
+    return res.status(400).json({ error: 'Validation Error', message: 'time must be a non-empty string.' });
+  }
+  if (body.status !== undefined && !VALID_APPOINTMENT_STATUSES.has(String(body.status))) {
+    return res.status(400).json({
+      error: 'Validation Error',
+      message: 'status must be one of: upcoming, completed, cancelled, no_show.',
+    });
+  }
+  if (body.duration !== undefined && (!Number.isFinite(Number(body.duration)) || Number(body.duration) <= 0)) {
+    return res.status(400).json({ error: 'Validation Error', message: 'duration must be a positive number.' });
+  }
 
   try {
     const now = new Date().toISOString();
+    const phone = (body.customerPhone || body.phone || '').trim();
+    const email = (body.customerEmail || body.email || '').trim();
+    const name = body.customerName.trim();
+    const desiredAptStatus = (body.status || 'upcoming') as AppointmentStatus;
 
-    // ─── Resolve or create lead ───
+    // If caller passed an existing non-deleted appointment ID (e.g. API retry / upsert), apply update semantics
+    if (typeof body.id === 'string' && body.id.trim()) {
+      const existingApts = await db.getAppointments(true);
+      const existingApt = existingApts.find(a => a.id === body.id.trim() && !a.isDeleted);
+      if (existingApt) {
+        const nextDate = String(body.date).trim();
+        const nextTime = String(body.time).trim();
+        const dateChanged = existingApt.date !== nextDate;
+        const timeChanged = existingApt.time !== nextTime;
+        const isCancelled = desiredAptStatus === 'cancelled' && existingApt.status !== 'cancelled';
+        const isCompleted = desiredAptStatus === 'completed' && existingApt.status !== 'completed';
+        const isNoShow = desiredAptStatus === 'no_show' && existingApt.status !== 'no_show';
+        const isReactivated = (existingApt.status === 'cancelled' || existingApt.status === 'no_show') && desiredAptStatus === 'upcoming';
+        const isRescheduled = desiredAptStatus === 'upcoming' && !isCancelled && !isCompleted && !isNoShow && (dateChanged || timeChanged || isReactivated);
+
+        let nextNotes = body.notes !== undefined ? String(body.notes) : existingApt.notes;
+        if (isRescheduled && !nextNotes.includes(`[Rescheduled`)) {
+          const marker = `[Rescheduled from ${existingApt.date} ${existingApt.time} to ${nextDate} at ${nextTime}]`;
+          nextNotes = `${nextNotes || ''}\n${marker}`.trim();
+        }
+
+        const updatedApt: Appointment = {
+          ...existingApt,
+          type: body.type || existingApt.type,
+          date: nextDate,
+          time: nextTime,
+          duration: body.duration !== undefined ? Number(body.duration) : existingApt.duration,
+          assignedTo: body.assignedTo ?? existingApt.assignedTo,
+          location: body.location ?? existingApt.location,
+          address: body.address ?? existingApt.address,
+          status: desiredAptStatus,
+          notes: nextNotes,
+          outcome: body.outcome ?? existingApt.outcome,
+          updatedAt: now,
+        };
+
+        const hasChanges = isCancelled || isCompleted || isNoShow || isRescheduled ||
+          updatedApt.type !== existingApt.type || updatedApt.notes !== existingApt.notes;
+
+        if (!hasChanges) {
+          return res.status(200).json(existingApt);
+        }
+
+        const isManual = Boolean(req.isManualOwnerAction);
+        const outboxEvent = isManual ? buildOutboxEvent({
+          eventName: isCancelled ? 'appointment.cancelled' : 'appointment.updated',
+          recordType: 'appointment',
+          recordId: existingApt.id,
+          completeRecord: updatedApt,
+          metadata: { isCancelled, isRescheduled, upsertViaPost: true },
+        }) : undefined;
+
+        const saved = await db.saveAppointmentWithOutbox(updatedApt, outboxEvent);
+        const [allLeads, allApts, allDeals, allActivities] = await Promise.all([
+          db.getLeads(true),
+          db.getAppointments(false),
+          db.getDeals(false),
+          db.getActivities(),
+        ]);
+
+        const matchingLeads = allLeads.filter(l => !l.isDeleted && (l.id === saved.leadId || doesAppointmentBelongToLead(saved, l)));
+        for (const lead of matchingLeads) {
+          const nextStatus = resolveLeadStatus(lead, allApts, allDeals, { forceFromEntities: true });
+          const nextPipeline = computeNextLeadPipelineState(lead, allApts, {
+            activities: allActivities,
+            justUpdatedApt: saved,
+            isRescheduled,
+          });
+          await db.updateLead(lead.id, {
+            status: nextStatus,
+            pipelineStage: nextPipeline.pipelineStage,
+            stageHistory: nextPipeline.stageHistory,
+            nextAction: nextPipeline.nextAction,
+            lastActivity: now,
+          });
+        }
+
+        const actionKind = isCancelled ? 'cancelled' : isNoShow ? 'no_show' : isCompleted ? 'completed' : isRescheduled ? 'rescheduled' : 'updated';
+        await db.insertActivity(buildAppointmentActivity(saved, actionKind, now, { date: existingApt.date, time: existingApt.time }));
+
+        if (isManual) outboxDispatcher.triggerNow().catch(() => {});
+        return res.status(200).json(saved);
+      }
+    }
+
+    // ─── Resolve or create lead strictly via verified leadId or Name + Phone ───
+    const leads = await db.getLeads(true);
+    let matchedLead: Lead | undefined;
     let resolvedLeadId = body.leadId || '';
+
     if (resolvedLeadId) {
-      // Caller supplied a leadId — verify it actually exists
-      const leads = await db.getLeads(true);
-      const existingLead = leads.find(l => l.id === resolvedLeadId);
-      if (!existingLead) {
-        // Try matching by phone number as a fallback
-        const phoneMatch = body.customerPhone || body.phone;
-        const byPhone = phoneMatch ? leads.find(l => l.phone === phoneMatch) : null;
-        if (byPhone) {
-          resolvedLeadId = byPhone.id;
+      const explicitLead = leads.find(l => l.id === resolvedLeadId && !l.isDeleted);
+      if (explicitLead) {
+        // Guard against phone mismatch if caller also passed explicit phone
+        if (phone && explicitLead.phone && !phonesMatch(phone, explicitLead.phone)) {
+          matchedLead = findMatchingLead(leads, { name, phone });
+          if (!matchedLead) {
+            return res.status(400).json({
+              error: 'Lead Mismatch',
+              message: `Lead "${resolvedLeadId}" phone does not match "${phone}".`,
+            });
+          }
+          resolvedLeadId = matchedLead.id;
+        } else {
+          matchedLead = explicitLead;
+          resolvedLeadId = explicitLead.id;
+        }
+      } else {
+        // Fallback ONLY via strict Name + Phone match (never name-only or phone-only with different name)
+        matchedLead = findMatchingLead(leads, { name, phone });
+        if (matchedLead) {
+          resolvedLeadId = matchedLead.id;
         } else {
           return res.status(400).json({
             error: 'Invalid leadId',
@@ -64,60 +241,55 @@ router.post('/appointments', requireAnyAuth(['appointments:write']), async (req:
         }
       }
     } else {
-      // No leadId supplied — try to find by phone, then by name+email, else create a new lead
-      const phone = body.customerPhone || body.phone || '';
-      const email = body.customerEmail || body.email || '';
-      const name = body.customerName.trim();
-
-      const leads = await db.getLeads(true);
-      let matched = phone ? leads.find(l => l.phone === phone) : null;
-      if (!matched && email) {
-        matched = leads.find(l => l.email && l.email.toLowerCase() === email.toLowerCase());
-      }
-
-      if (matched) {
-        resolvedLeadId = matched.id;
+      // Require BOTH Name + Phone to match existing Lead (never match by name alone)
+      matchedLead = findMatchingLead(leads, { name, phone });
+      if (matchedLead) {
+        resolvedLeadId = matchedLead.id;
       } else {
         // Auto-create a new lead
-        const desiredAptStatus = (body.status || 'upcoming') as AppointmentStatus;
+        const autoSource = req.isManualOwnerAction ? 'manual' : 'api';
+        const isActiveBooking = desiredAptStatus === 'upcoming' || desiredAptStatus === 'completed';
         const newLead: Lead = {
           id: `lead-${Date.now()}`,
           name,
           phone,
           email: email || `${name.toLowerCase().replace(/\s+/g, '.')}@placeholder.com`,
-          source: 'api',
-          status: desiredAptStatus === 'cancelled' ? 'cancelled' : 'booked',
+          source: autoSource,
+          status: desiredAptStatus === 'cancelled' ? 'cancelled' : isActiveBooking ? 'booked' : 'regular',
           temperature: 'warm',
-          pipelineStage: 'meeting_booked',
-          stageHistory: ['leads', 'meeting_booked'],
+          pipelineStage: isActiveBooking ? 'meeting_booked' : 'follow_up',
+          stageHistory: isActiveBooking ? ['leads', 'meeting_booked'] : ['leads', 'follow_up'],
           dateReceived: now,
           lastActivity: now,
           customerIntent: body.type || 'General Consultation',
-          aiSummary: `Auto-created lead from appointment booking.`,
+          aiSummary: `Auto-created lead from appointment ${desiredAptStatus === 'cancelled' ? 'cancellation' : 'booking'}.`,
           notes: [],
-          firstTouchSource: 'api',
-          lastTouchSource: 'api',
+          firstTouchSource: autoSource,
+          lastTouchSource: autoSource,
         };
-        await db.insertLead(newLead);
-        resolvedLeadId = newLead.id;
+        matchedLead = await db.insertLead(newLead);
+        resolvedLeadId = matchedLead.id;
       }
     }
+
+    const resolvedPhone = phone || matchedLead?.phone || '';
+    const resolvedEmail = email || matchedLead?.email || '';
 
     const newAppointment: Appointment = {
       id: body.id || `apt-${Date.now()}`,
       leadId: resolvedLeadId,
-      customerName: body.customerName.trim(),
-      customerPhone: body.customerPhone || body.phone,
-      customerEmail: body.customerEmail || body.email,
+      customerName: name,
+      customerPhone: resolvedPhone,
+      customerEmail: resolvedEmail,
       type: body.type || 'General Consultation',
-      date: body.date,
-      time: body.time,
+      date: String(body.date).trim(),
+      time: String(body.time).trim(),
       duration: Number(body.duration || 30),
       assignedTo: body.assignedTo || 'Dr. Emily Vance',
       assignedTechnician: body.assignedTechnician,
       location: body.location || 'Sunshine Dental Care, Suite 200',
       address: body.address || body.location || '1240 Oak Avenue, Suite 200, Austin, TX 78701',
-      status: (body.status || 'upcoming') as AppointmentStatus,
+      status: desiredAptStatus,
       notes: body.notes || '',
       outcome: body.outcome,
       dealId: body.dealId,
@@ -125,12 +297,14 @@ router.post('/appointments', requireAnyAuth(['appointments:write']), async (req:
         { date: body.date, method: 'SMS', status: 'scheduled' },
         { date: body.date, method: 'Email', status: 'scheduled' },
       ],
+      createdAt: now,
+      updatedAt: now,
       isDeleted: false,
     };
 
     const isManual = Boolean(req.isManualOwnerAction);
     const outboxEvent = isManual ? buildOutboxEvent({
-      eventName: 'appointment.created',
+      eventName: desiredAptStatus === 'cancelled' ? 'appointment.cancelled' : 'appointment.created',
       recordType: 'appointment',
       recordId: newAppointment.id,
       completeRecord: newAppointment,
@@ -139,37 +313,39 @@ router.post('/appointments', requireAnyAuth(['appointments:write']), async (req:
 
     const saved = await db.saveAppointmentWithOutbox(newAppointment, outboxEvent);
 
-    if (saved.leadId) {
-      const [allLeads, allApts, allDeals] = await Promise.all([
-        db.getLeads(true),
-        db.getAppointments(false),
-        db.getDeals(false),
-      ]);
-      const lead = allLeads.find(l => l.id === saved.leadId);
-      if (lead) {
-        const history = lead.stageHistory || [lead.pipelineStage];
-        const newHistory = history.includes('meeting_booked') ? history : [...history, 'meeting_booked' as const];
-        const nextStatus = resolveLeadStatus(lead, allApts, allDeals, { forceFromEntities: true });
-        await db.updateLead(saved.leadId, {
-          status: nextStatus,
-          pipelineStage: 'meeting_booked',
-          stageHistory: newHistory,
-          lastActivity: now,
-          nextAction: `${saved.type} on ${saved.date} at ${saved.time}`,
-        });
-      }
+    const [allLeads, allApts, allDeals, allActivities] = await Promise.all([
+      db.getLeads(true),
+      db.getAppointments(false),
+      db.getDeals(false),
+      db.getActivities(),
+    ]);
+    const targetLead = allLeads.find(l => !l.isDeleted && (l.id === saved.leadId || doesAppointmentBelongToLead(saved, l)));
+    if (targetLead) {
+      const nextStatus = resolveLeadStatus(targetLead, allApts, allDeals, { forceFromEntities: true });
+      const nextPipeline = computeNextLeadPipelineState(targetLead, allApts, {
+        activities: allActivities,
+        justUpdatedApt: saved,
+        isRescheduled: false,
+      });
+      await db.updateLead(targetLead.id, {
+        status: nextStatus,
+        pipelineStage: nextPipeline.pipelineStage,
+        stageHistory: nextPipeline.stageHistory,
+        lastActivity: now,
+        nextAction: nextPipeline.nextAction,
+      });
     }
 
-    // Activity timeline entry
-    const act: ActivityEvent = {
-      id: `act-${Date.now()}`,
-      leadId: saved.leadId || saved.id,
-      type: 'appointment',
-      description: `Appointment scheduled: ${saved.type} on ${saved.date} at ${saved.time}`,
-      date: now,
-      metadata: { appointmentId: saved.id, assignedTo: saved.assignedTo },
-    };
-    await db.insertActivity(act);
+    const initialAction =
+      saved.status === 'cancelled'
+        ? 'cancelled'
+        : saved.status === 'no_show'
+        ? 'no_show'
+        : saved.status === 'completed'
+        ? 'completed'
+        : 'booked';
+
+    await db.insertActivity(buildAppointmentActivity(saved, initialAction, now));
 
     if (isManual) {
       outboxDispatcher.triggerNow().catch(() => {});
@@ -181,14 +357,70 @@ router.post('/appointments', requireAnyAuth(['appointments:write']), async (req:
   }
 });
 
-// Update or Cancel appointment (Status cancellation != soft deletion)
+// Update, Reschedule, or Cancel appointment (Status cancellation != soft deletion)
 router.patch('/appointments/:id', requireAnyAuth(['appointments:write']), async (req: AuthenticatedRequest, res) => {
   const { id } = req.params;
+
+  if (req.body.status !== undefined && !VALID_APPOINTMENT_STATUSES.has(String(req.body.status))) {
+    return res.status(400).json({
+      error: 'Validation Error',
+      message: 'status must be one of: upcoming, completed, cancelled, no_show.',
+    });
+  }
+  if (req.body.date !== undefined && !isValidIsoDateStr(req.body.date)) {
+    return res.status(400).json({
+      error: 'Validation Error',
+      message: 'date must be a valid YYYY-MM-DD calendar date.',
+    });
+  }
+  if (req.body.time !== undefined && (typeof req.body.time !== 'string' || !req.body.time.trim())) {
+    return res.status(400).json({
+      error: 'Validation Error',
+      message: 'time must be a non-empty string.',
+    });
+  }
+  if (req.body.duration !== undefined && (!Number.isFinite(Number(req.body.duration)) || Number(req.body.duration) <= 0)) {
+    return res.status(400).json({
+      error: 'Validation Error',
+      message: 'duration must be a positive number.',
+    });
+  }
+  if (req.body.customerName !== undefined && (typeof req.body.customerName !== 'string' || !req.body.customerName.trim())) {
+    return res.status(400).json({
+      error: 'Validation Error',
+      message: 'customerName must be a non-empty string.',
+    });
+  }
+
   try {
-    const apts = await db.getAppointments(true);
+    const [apts, allLeadsBefore] = await Promise.all([
+      db.getAppointments(true),
+      db.getLeads(true),
+    ]);
     const existing = apts.find(a => a.id === id);
     if (!existing || existing.isDeleted) {
       return res.status(404).json({ error: 'Not Found', message: `Appointment ${id} not found.` });
+    }
+
+    // Validate leadId if caller attempts to reassign leadId
+    if (req.body.leadId !== undefined && req.body.leadId !== existing.leadId) {
+      const requestedLeadId = String(req.body.leadId || '').trim();
+      if (requestedLeadId) {
+        const targetLead = allLeadsBefore.find(l => l.id === requestedLeadId && !l.isDeleted);
+        if (!targetLead) {
+          return res.status(400).json({
+            error: 'Invalid leadId',
+            message: `Lead "${requestedLeadId}" does not exist.`,
+          });
+        }
+        const incomingPhone = (req.body.customerPhone ?? existing.customerPhone ?? '').trim();
+        if (incomingPhone && targetLead.phone && !phonesMatch(incomingPhone, targetLead.phone)) {
+          return res.status(400).json({
+            error: 'Lead Mismatch',
+            message: `Lead "${requestedLeadId}" phone does not match "${incomingPhone}".`,
+          });
+        }
+      }
     }
 
     // Whitelist fields
@@ -196,9 +428,54 @@ router.patch('/appointments/:id', requireAnyAuth(['appointments:write']), async 
     const changedFields: string[] = [];
     for (const key of ALLOWED_APPT_FIELDS) {
       if (req.body[key] !== undefined) {
-        patch[key] = req.body[key];
-        if (req.body[key] !== (existing as any)[key]) {
+        const nextVal = key === 'date' || key === 'time' || key === 'customerName' || key === 'customerPhone'
+          ? String(req.body[key]).trim()
+          : req.body[key];
+        patch[key] = nextVal;
+        if (nextVal !== (existing as any)[key]) {
           changedFields.push(key);
+        }
+      }
+    }
+
+    // If appointment was cancelled/no_show and API caller updated date or time without explicitly passing status,
+    // treat that as a reschedule back to 'upcoming'.
+    if (
+      req.body.status === undefined &&
+      (existing.status === 'cancelled' || existing.status === 'no_show') &&
+      ((patch.date !== undefined && patch.date !== existing.date) ||
+        (patch.time !== undefined && patch.time !== existing.time))
+    ) {
+      patch.status = 'upcoming';
+      if (!changedFields.includes('status')) changedFields.push('status');
+    }
+
+    const now = new Date().toISOString();
+    const candidateStatus = (patch.status ?? existing.status) as AppointmentStatus;
+    const dateChanged = (patch.date ?? existing.date) !== existing.date;
+    const timeChanged = (patch.time ?? existing.time) !== existing.time;
+
+    const isCancelled = candidateStatus === 'cancelled' && existing.status !== 'cancelled';
+    const isCompleted = candidateStatus === 'completed' && existing.status !== 'completed';
+    const isNoShow = candidateStatus === 'no_show' && existing.status !== 'no_show';
+    const isReactivated = (existing.status === 'cancelled' || existing.status === 'no_show') && candidateStatus === 'upcoming';
+    const isRescheduled =
+      candidateStatus === 'upcoming' &&
+      !isCancelled &&
+      !isCompleted &&
+      !isNoShow &&
+      (dateChanged || timeChanged || isReactivated);
+
+    // Ensure API-initiated reschedules also carry a clear note marker (without duplicating existing markers)
+    if (isRescheduled) {
+      const nextDate = patch.date ?? existing.date;
+      const nextTime = patch.time ?? existing.time;
+      const baseNotes = typeof (patch.notes ?? existing.notes) === 'string' ? (patch.notes ?? existing.notes) : '';
+      if (!baseNotes.includes(`[Rescheduled to ${nextDate} at ${nextTime}]`)) {
+        const marker = `[Rescheduled from ${existing.date} ${existing.time} to ${nextDate} at ${nextTime}]`;
+        if (!baseNotes.includes(marker)) {
+          patch.notes = `${baseNotes}\n${marker}`.trim();
+          if (!changedFields.includes('notes')) changedFields.push('notes');
         }
       }
     }
@@ -206,9 +483,9 @@ router.patch('/appointments/:id', requireAnyAuth(['appointments:write']), async 
     const updatedAppointment: Appointment = {
       ...existing,
       ...patch,
+      updatedAt: now,
     };
 
-    const isCancelled = patch.status === 'cancelled' && existing.status !== 'cancelled';
     const eventName = isCancelled ? 'appointment.cancelled' : 'appointment.updated';
 
     const isManual = Boolean(req.isManualOwnerAction);
@@ -217,35 +494,64 @@ router.patch('/appointments/:id', requireAnyAuth(['appointments:write']), async 
       recordType: 'appointment',
       recordId: id,
       completeRecord: updatedAppointment,
-      metadata: { isCancelled, changedFields, updatedBy: req.user?.role || 'owner' },
+      metadata: {
+        isCancelled,
+        isRescheduled,
+        isCompleted,
+        isNoShow,
+        previousDate: existing.date,
+        previousTime: existing.time,
+        changedFields,
+        updatedBy: req.user?.role || 'owner',
+      },
     }) : undefined;
 
     const saved = await db.saveAppointmentWithOutbox(updatedAppointment, outboxEvent);
 
-    if (saved.leadId) {
-      const [allLeads, allApts, allDeals] = await Promise.all([
-        db.getLeads(true),
-        db.getAppointments(false),
-        db.getDeals(false),
-      ]);
-      const lead = allLeads.find(l => l.id === saved.leadId);
-      if (lead && !lead.isDeleted) {
-        const nextStatus = resolveLeadStatus(lead, allApts, allDeals, { forceFromEntities: true });
-        const isRescheduledOrActive = saved.status === 'upcoming';
-        const history = lead.stageHistory || [lead.pipelineStage];
-        const newHistory = isRescheduledOrActive && !history.includes('meeting_booked')
-          ? [...history, 'meeting_booked' as const]
-          : history;
-        await db.updateLead(saved.leadId, {
-          status: nextStatus,
-          ...(isRescheduledOrActive && lead.pipelineStage !== 'deal_won'
-            ? {
-                pipelineStage: 'meeting_booked',
-                stageHistory: newHistory,
-                nextAction: `${saved.type} on ${saved.date} at ${saved.time}`,
-              }
-            : {}),
-        });
+    const [allLeads, allApts, allDeals, allActivities] = await Promise.all([
+      db.getLeads(true),
+      db.getAppointments(false),
+      db.getDeals(false),
+      db.getActivities(),
+    ]);
+
+    const matchingLeads = allLeads.filter(l => !l.isDeleted && (l.id === saved.leadId || doesAppointmentBelongToLead(saved, l)));
+    for (const lead of matchingLeads) {
+      const nextStatus = resolveLeadStatus(lead, allApts, allDeals, { forceFromEntities: true });
+      const nextPipeline = computeNextLeadPipelineState(lead, allApts, {
+        activities: allActivities,
+        justUpdatedApt: saved,
+        isRescheduled,
+      });
+
+      await db.updateLead(lead.id, {
+        status: nextStatus,
+        pipelineStage: nextPipeline.pipelineStage,
+        stageHistory: nextPipeline.stageHistory,
+        nextAction: nextPipeline.nextAction,
+        lastActivity: now,
+      });
+    }
+
+    // Record accurate activity event for Notifications & Lead timeline whenever meaningful fields changed
+    if (changedFields.length > 0) {
+      const actionKind = isCancelled
+        ? 'cancelled'
+        : isNoShow
+        ? 'no_show'
+        : isCompleted
+        ? 'completed'
+        : isRescheduled
+        ? 'rescheduled'
+        : 'updated';
+
+      if (actionKind !== 'updated' || changedFields.some(f => f !== 'reminders')) {
+        await db.insertActivity(
+          buildAppointmentActivity(saved, actionKind, now, {
+            date: existing.date,
+            time: existing.time,
+          }),
+        );
       }
     }
 
@@ -283,9 +589,29 @@ router.delete('/appointments/:id', requireAnyAuth(['appointments:write']), async
 
     await db.softDeleteWithOutbox('appointments', id, outboxEvent);
 
-    if (existing.leadId) {
-      await db.syncLeadLifecycleStatus(existing.leadId, { forceFromEntities: true });
+    const [allLeads, remainingApts, allDeals, allActivities] = await Promise.all([
+      db.getLeads(true),
+      db.getAppointments(false),
+      db.getDeals(false),
+      db.getActivities(),
+    ]);
+    const matchedLeads = allLeads.filter(l => !l.isDeleted && (l.id === existing.leadId || doesAppointmentBelongToLead(existing, l)));
+    for (const lead of matchedLeads) {
+      const nextStatus = resolveLeadStatus(lead, remainingApts, allDeals, { forceFromEntities: true });
+      const nextPipeline = computeNextLeadPipelineState(lead, remainingApts, {
+        activities: allActivities,
+        justUpdatedApt: existing,
+      });
+      await db.updateLead(lead.id, {
+        status: nextStatus,
+        pipelineStage: nextPipeline.pipelineStage,
+        stageHistory: nextPipeline.stageHistory,
+        nextAction: nextPipeline.nextAction,
+        lastActivity: now,
+      });
     }
+
+    await db.insertActivity(buildAppointmentActivity(existing, 'deleted', now));
 
     if (isManual) {
       outboxDispatcher.triggerNow().catch(() => {});

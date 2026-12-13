@@ -10,6 +10,7 @@ import {
   type OutboxEvent, type OutboxStatus,
 } from '../src/types';
 import { resolveLeadStatus } from '../src/utils/leadStatus';
+import { isNameAndPhoneMatch } from '../src/utils/entityMatching';
 
 export interface ApiKeyRecord {
   id: string;
@@ -499,7 +500,10 @@ export const db = {
           payload: outboxEvent.payload,
         } : null,
       });
-      if (error && config.nodeEnv === 'production') throw error;
+      if (error) {
+        console.error('[Database] rpc_save_lead_with_outbox failed:', error);
+        throw error;
+      }
     }
 
     // Update in-memory store atomically
@@ -525,7 +529,10 @@ export const db = {
           payload: outboxEvent.payload,
         } : null,
       });
-      if (error && config.nodeEnv === 'production') throw error;
+      if (error) {
+        console.error(`[Database] rpc_soft_delete_record_with_outbox (${table}) failed:`, error);
+        throw error;
+      }
     }
 
     if (table === 'leads') {
@@ -547,38 +554,69 @@ export const db = {
 
   async saveAppointmentWithOutbox(appointment: Appointment, outboxEvent?: OutboxEvent): Promise<Appointment> {
     if (supabase) {
+      const sanitizedAppointment = {
+        ...appointment,
+        leadId: appointment.leadId || null,
+        dealId: appointment.dealId || null,
+        reminders: appointment.reminders || [],
+      };
       const { error } = await supabase.rpc('rpc_save_appointment_with_outbox', {
-        p_appointment: appointment,
+        p_appointment: sanitizedAppointment,
         p_outbox: outboxEvent ? {
           id: outboxEvent.id,
           eventName: outboxEvent.eventName,
           payload: outboxEvent.payload,
         } : null,
       });
-      if (error && config.nodeEnv === 'production') throw error;
+      if (error) {
+        console.error('[Database] rpc_save_appointment_with_outbox failed:', error);
+        throw error;
+      }
     }
 
+    const nowIso = new Date().toISOString();
+    const recordWithTimestamps: Appointment = {
+      ...appointment,
+      createdAt: appointment.createdAt || nowIso,
+      updatedAt: nowIso,
+    };
+
     const idx = localStore.appointments.findIndex(a => a.id === appointment.id);
-    if (idx !== -1) localStore.appointments[idx] = { ...localStore.appointments[idx], ...appointment };
-    else localStore.appointments.unshift(appointment);
+    if (idx !== -1) {
+      localStore.appointments[idx] = {
+        ...localStore.appointments[idx],
+        ...recordWithTimestamps,
+        createdAt: localStore.appointments[idx].createdAt || recordWithTimestamps.createdAt,
+      };
+    } else {
+      localStore.appointments.unshift(recordWithTimestamps);
+    }
 
     if (outboxEvent) {
       localStore.outboxEvents.unshift(outboxEvent);
     }
-    return appointment;
+    return idx !== -1 ? localStore.appointments[idx] : recordWithTimestamps;
   },
 
   async saveDealWithOutbox(deal: Deal, outboxEvent?: OutboxEvent): Promise<Deal> {
     if (supabase) {
+      const sanitizedDeal = {
+        ...deal,
+        leadId: deal.leadId || null,
+        appointmentId: deal.appointmentId || null,
+      };
       const { error } = await supabase.rpc('rpc_save_deal_with_outbox', {
-        p_deal: deal,
+        p_deal: sanitizedDeal,
         p_outbox: outboxEvent ? {
           id: outboxEvent.id,
           eventName: outboxEvent.eventName,
           payload: outboxEvent.payload,
         } : null,
       });
-      if (error && config.nodeEnv === 'production') throw error;
+      if (error) {
+        console.error('[Database] rpc_save_deal_with_outbox failed:', error);
+        throw error;
+      }
     }
 
     const idx = localStore.deals.findIndex(d => d.id === deal.id);
@@ -642,7 +680,10 @@ export const db = {
   async syncLeadStatusOnly(leadId: string, status: LeadStatus): Promise<void> {
     if (supabase) {
       const { error } = await supabase.from('leads').update({ status }).eq('id', leadId);
-      if (error && config.nodeEnv === 'production') throw error;
+      if (error) {
+        console.error('[Database] syncLeadStatusOnly failed:', error);
+        throw error;
+      }
     }
     const localLead = localStore.leads.find(l => l.id === leadId);
     if (localLead) {
@@ -724,6 +765,8 @@ export const db = {
           outcome: r.outcome || undefined,
           dealId: r.deal_id || undefined,
           reminders: r.reminders || [],
+          createdAt: r.created_at || undefined,
+          updatedAt: r.updated_at || undefined,
           isDeleted: r.is_deleted,
           deletedAt: r.deleted_at,
         }));
@@ -761,6 +804,7 @@ export const db = {
           leadId: r.lead_id || '',
           appointmentId: r.appointment_id || undefined,
           customerName: r.customer_name || 'Client',
+          customerPhone: r.customer_phone || undefined,
           contractValue: Number(r.contract_value) || 0,
           potentialValue: Number(r.potential_value || 0),
           status: r.status || 'pending',
@@ -920,12 +964,14 @@ export const db = {
           id: c.id,
           leadId: c.lead_id,
           customerName: c.customer_name,
+          customerPhone: c.customer_phone || undefined,
           channel: c.channel,
           lastMessageDate: c.last_message_date,
           messages: (msgData || []).filter(m => m.conversation_id === c.id).map(m => ({
             id: m.id,
             leadId: m.lead_id,
             customerName: m.customer_name,
+            customerPhone: m.customer_phone || undefined,
             channel: m.channel,
             direction: m.direction,
             content: m.content,
@@ -949,6 +995,7 @@ export const db = {
           id: m.id,
           leadId: m.lead_id,
           customerName: m.customer_name,
+          customerPhone: m.customer_phone || undefined,
           channel: m.channel,
           direction: m.direction,
           content: m.content,
@@ -968,15 +1015,21 @@ export const db = {
     let convId = conversationId;
 
     if (!convId) {
-      // Find or create conversation
+      // Find or create conversation using leadId or Name+Phone
       const convs = await this.getConversations();
-      let conv = convs.find(c => c.leadId === message.leadId && c.channel === message.channel);
+      let conv = convs.find(c =>
+        c.channel === message.channel && (
+          (message.leadId && c.leadId === message.leadId) ||
+          isNameAndPhoneMatch(c.customerName, c.customerPhone, message.customerName, message.customerPhone)
+        )
+      );
       if (!conv) {
         convId = `conv-${Date.now()}`;
         const newConv: Conversation = {
           id: convId,
           leadId: message.leadId,
           customerName: message.customerName,
+          customerPhone: message.customerPhone,
           channel: message.channel,
           lastMessageDate: message.date || now,
           messages: [],
@@ -984,7 +1037,7 @@ export const db = {
         if (supabase) {
           await supabase.from('conversations').insert({
             id: newConv.id,
-            lead_id: newConv.leadId,
+            lead_id: newConv.leadId || null,
             customer_name: newConv.customerName,
             channel: newConv.channel,
             last_message_date: newConv.lastMessageDate,
@@ -1000,7 +1053,7 @@ export const db = {
       await supabase.from('messages').insert({
         id: message.id,
         conversation_id: convId,
-        lead_id: message.leadId,
+        lead_id: message.leadId || null,
         customer_name: message.customerName,
         channel: message.channel,
         direction: message.direction,
@@ -1014,6 +1067,7 @@ export const db = {
     const conv = localStore.conversations.find(c => c.id === convId);
     if (conv) {
       conv.lastMessageDate = message.date || now;
+      if (!conv.customerPhone && message.customerPhone) conv.customerPhone = message.customerPhone;
       conv.messages.push(message);
     }
     localStore.messages.push({ ...message, conversationId: convId } as any);
@@ -1256,14 +1310,17 @@ export const db = {
 
   async insertActivity(activity: ActivityEvent): Promise<ActivityEvent> {
     if (supabase) {
-      await supabase.from('activity_events').insert({
+      const { error } = await supabase.from('activity_events').insert({
         id: activity.id,
-        lead_id: activity.leadId,
+        lead_id: activity.leadId && activity.leadId.startsWith('lead-') ? activity.leadId : null,
         type: activity.type,
         description: activity.description,
         date: activity.date,
         metadata: activity.metadata || {},
       });
+      if (error) {
+        console.warn('[Database] insertActivity warning:', error.message);
+      }
     }
     localStore.activities.unshift(activity);
     return activity;

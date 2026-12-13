@@ -79,15 +79,21 @@ function AuthenticatedApp() {
       <Route path="/" element={<AppShell />}>
         <Route index element={<Overview />} />
         <Route path="leads" element={<Leads />} />
+        <Route path="leads/:tab" element={<Leads />} />
         <Route path="meetings" element={<Meetings />} />
+        <Route path="meetings/:tab" element={<Meetings />} />
         <Route path="deals" element={<Deals />} />
+        <Route path="deals/:tab" element={<Deals />} />
         <Route path="pipeline" element={<Pipeline />} />
         <Route path="calls" element={<Calls />} />
+        <Route path="calls/:tab" element={<Calls />} />
         <Route path="campaigns" element={<Campaigns />} />
         <Route path="automation" element={<Automation />} />
         <Route path="analytics" element={<Analytics />} />
         <Route path="costs" element={<Costs />} />
+        <Route path="costs/:tab" element={<Costs />} />
         <Route path="settings" element={<Settings />} />
+        <Route path="settings/:tab" element={<Settings />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>

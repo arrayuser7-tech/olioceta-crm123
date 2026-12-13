@@ -1,5 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
+import { Link, Navigate, useParams } from 'react-router-dom';
 import { useCRM } from '@/context/CRMContext';
+import { CALLS_TABS, resolveTabWithFallback } from '@/utils/tabRouting';
 import {
   StatusBadge,
   Modal,
@@ -63,9 +65,14 @@ function getSafeAudioUrl(url?: string): string | null {
 
 export default function Calls() {
   const { state, dispatch } = useCRM();
+  const { tab: routeTab } = useParams<{ tab?: string }>();
+  const { activeTab: directionFilter, isInvalidRouteTab } = resolveTabWithFallback(
+    CALLS_TABS,
+    'all',
+    routeTab,
+  );
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [directionFilter, setDirectionFilter] = useState<'all' | 'inbound' | 'outbound'>('all');
   const [outcomeFilter, setOutcomeFilter] = useState<string>('all');
   const [selectedCall, setSelectedCall] = useState<Call | null>(null);
   const [isPlayingRecording, setIsPlayingRecording] = useState(false);
@@ -186,6 +193,10 @@ export default function Calls() {
     setToastMessage(`Call outcome updated to ${newOutcome}`);
   };
 
+  if (isInvalidRouteTab) {
+    return <Navigate to="/calls/all" replace />;
+  }
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -288,10 +299,10 @@ export default function Calls() {
         <div className="flex flex-wrap items-center gap-2">
           {/* Direction Pill Selector */}
           <div className="inline-flex bg-surface-100 p-0.5 rounded-xl border border-surface-200/60 text-xs font-medium">
-            <button
+            <Link
+              to="/calls/all"
               onClick={() => {
                 if (directionFilter !== 'all') playSound('interface.tabSelect');
-                setDirectionFilter('all');
               }}
               className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
                 directionFilter === 'all'
@@ -300,11 +311,11 @@ export default function Calls() {
               }`}
             >
               All Calls ({state.calls.length})
-            </button>
-            <button
+            </Link>
+            <Link
+              to="/calls/inbound"
               onClick={() => {
                 if (directionFilter !== 'inbound') playSound('interface.tabSelect');
-                setDirectionFilter('inbound');
               }}
               className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer flex items-center gap-1.5 ${
                 directionFilter === 'inbound'
@@ -314,11 +325,11 @@ export default function Calls() {
             >
               <PhoneIncoming size={12} className="text-[#087F5B]" />
               Inbound
-            </button>
-            <button
+            </Link>
+            <Link
+              to="/calls/outbound"
               onClick={() => {
                 if (directionFilter !== 'outbound') playSound('interface.tabSelect');
-                setDirectionFilter('outbound');
               }}
               className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer flex items-center gap-1.5 ${
                 directionFilter === 'outbound'
@@ -328,7 +339,7 @@ export default function Calls() {
             >
               <PhoneOutgoing size={12} className="text-surface-600" />
               Outbound
-            </button>
+            </Link>
           </div>
 
           {/* Outcome Filter Dropdown */}

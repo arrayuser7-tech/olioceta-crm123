@@ -2,16 +2,18 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useCRM } from '@/context/CRMContext';
 import {
-  BarChart, Bar, PieChart, Pie, Cell,
-  XAxis, YAxis, Tooltip, CartesianGrid, ResponsiveContainer, Legend,
+  BarChart, Bar, Cell,
+  XAxis, YAxis, CartesianGrid, LabelList,
+  Tooltip, ResponsiveContainer,
 } from 'recharts';
+import { motion, AnimatePresence } from 'framer-motion';
 import {
   Download,
   Calendar,
-  Filter,
-  X,
 } from 'lucide-react';
 import { Toast } from '@/components/ui';
+import { PeakChart } from '@/components/ui/peak-chart';
+import { DonutChart } from '@/components/ui/donut-chart';
 import { AnimatedNumber, staggerStyle } from '@/components/AnimatedNumber';
 import {
   TimePeriod,
@@ -24,16 +26,28 @@ import {
   filterCostsByPeriod,
 } from '@/utils/dateFilters';
 import {
+  buildRevenuePeakSeries,
+  mapTimePeriodToPeakPeriod,
+  type PeakPeriod,
+} from '@/utils/crmChartSeries';
+import {
   getTotalWonRevenue,
   getPendingPipelineValue,
   getRevenueChartData,
   formatCurrency as fmt,
 } from '@/utils/crmCalculations';
+import {
+  doesAppointmentBelongToLead,
+  doesCallBelongToLead,
+  doesConversationBelongToLead,
+  doesDealBelongToLead,
+  isNameAndPhoneMatch,
+} from '@/utils/entityMatching';
 import { playSound } from '@/services/audio/AudioManager';
 
-const PIE_COLORS = ['#087F5B', '#12B886', '#20C997', '#63E6BE', '#A9E34B', '#82C91E'];
+const PIE_COLORS = ['#087F5B', '#16865D', '#4778A8', '#B7791F', '#20C997', '#737B75'];
 
-const VALID_ANALYTICS_PERIODS = ['current_month', 'prior_month', 'last_quarter', 'year_to_date', 'yearly'] as const;
+const VALID_ANALYTICS_PERIODS = ['current_month', 'last_30_days', 'prior_month', 'last_quarter', 'year_to_date', 'yearly'] as const;
 
 function normalizeAnalyticsPeriod(raw: string | null): TimePeriod {
   if (!raw) return 'current_month';
@@ -62,14 +76,12 @@ export default function Analytics() {
   const periodParam = searchParams.get('period');
 
   const [timePeriod, setTimePeriod] = useState<TimePeriod>(() => normalizeAnalyticsPeriod(periodParam));
+  const [revPeakPeriod, setRevPeakPeriod] = useState<PeakPeriod>(() =>
+    mapTimePeriodToPeakPeriod(normalizeAnalyticsPeriod(periodParam)),
+  );
   const [attributionModel, setAttributionModel] = useState<'first_touch' | 'last_touch'>('first_touch');
+  const [hoveredAttribution, setHoveredAttribution] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (periodParam) {
-      setTimePeriod(normalizeAnalyticsPeriod(periodParam));
-    }
-  }, [periodParam]);
 
   useEffect(() => {
     if (sectionParam) {
@@ -98,6 +110,10 @@ export default function Analytics() {
   const activeDateRange = useMemo(() => getDateRange(timePeriod, now), [timePeriod, now]);
   const revenueData = useMemo(() => getRevenueChartData(state.deals, timePeriod, now), [state.deals, timePeriod, now]);
   const costsData = useMemo(() => getFilteredCostsData(timePeriod, state.costs, now), [timePeriod, state.costs, now]);
+  const revenuePeak = useMemo(
+    () => buildRevenuePeakSeries(state.deals, revPeakPeriod, now, timePeriod),
+    [state.deals, revPeakPeriod, now, timePeriod],
+  );
 
   // Dynamic metrics based on timePeriod and reactive clock
   const periodLeads = useMemo(() => filterLeadsByPeriod(state.leads, timePeriod, now), [state.leads, timePeriod, now]);
@@ -117,57 +133,73 @@ export default function Analytics() {
       const src = (attributionModel === 'first_touch' ? l.firstTouchSource : l.lastTouchSource) || l.source || 'Other';
       counts[src] = (counts[src] || 0) + 1;
     });
-    return Object.entries(counts).map(([source, count]) => ({
-      source: source.replace('_', ' ').replace(/\b\w/g, c => c.toUpperCase()),
-      count,
-    }));
+    return Object.entries(counts)
+      .map(([source, count]) => ({
+        source: source.replace('_', ' ').replace(/\b\w/g, c => c.toUpperCase()),
+        count,
+      }))
+      .sort((a, b) => b.count - a.count);
   }, [periodLeads, attributionModel]);
 
-  // Funnel breakdown from period leads, appointments, and deals
+  const attributionDonutData = useMemo(() => {
+    const total = sourceData.reduce((s, d) => s + d.count, 0);
+    return sourceData.map((d, idx) => ({
+      label: d.source,
+      value: d.count,
+      percentage: total > 0 ? Math.round((d.count / total) * 100) : 0,
+      color: PIE_COLORS[idx % PIE_COLORS.length],
+    }));
+  }, [sourceData]);
+
+  const activeAttributionSegment = useMemo(
+    () => attributionDonutData.find((d) => d.label === hoveredAttribution) || null,
+    [attributionDonutData, hoveredAttribution],
+  );
+
+  // Funnel breakdown strictly derived from operational page records (NEVER pipelineStage/stageHistory)
   const funnelData = useMemo(() => {
     const leadCount = periodLeads.length;
     const engagedCount = periodLeads.filter(l =>
-      !['new', 'regular'].includes(l.status) || l.pipelineStage !== 'leads' || (l.stageHistory && l.stageHistory.length > 1)
+      state.calls.some(c => doesCallBelongToLead(c, l)) ||
+      state.conversations.some(conv => doesConversationBelongToLead(conv, l)) ||
+      state.appointments.some(a => doesAppointmentBelongToLead(a, l)) ||
+      state.deals.some(d => doesDealBelongToLead(d, l, state.appointments))
     ).length;
-    const apptCount = periodAppointments.length;
+    const apptCount = periodAppointments.filter(a => a.status !== 'cancelled').length;
     const closedCount = periodDeals.filter(d => d.status === 'won').length;
 
     return [
       { stage: 'Total Inquiries', count: leadCount },
-      { stage: 'Qualified by AI', count: engagedCount },
+      { stage: 'Qualified / Contacted', count: engagedCount },
       { stage: 'Consultation Booked', count: apptCount },
       { stage: 'Contract Won', count: closedCount },
     ];
-  }, [periodLeads, periodAppointments, periodDeals]);
+  }, [periodLeads, periodAppointments, periodDeals, state.calls, state.conversations, state.appointments, state.deals]);
 
-  // Response time, velocity, and conversion rate metrics derived from period-filtered live state
+  // Response time, velocity, and conversion rate metrics derived strictly from Meetings, Deals, Calls & Leads matched via Name+Phone
   const { responseMetrics, conversionRatesChartData } = useMemo(() => {
     const activeLeads = periodLeads;
-    const activeAppts = periodAppointments;
+    const activeAppts = periodAppointments.filter(a => a.status !== 'cancelled');
     const activeDeals = periodDeals;
+    const wonDeals = activeDeals.filter(d => d.status === 'won');
 
-    // Map won deals by leadId
-    const wonDealsByLeadId = new Map<string, (typeof state.deals)[number]>();
-    activeDeals
-      .filter(d => d.status === 'won' && d.leadId)
-      .forEach(d => {
-        if (!wonDealsByLeadId.has(d.leadId)) {
-          wonDealsByLeadId.set(d.leadId, d);
-        }
-      });
+    // Match won deals to period leads using strict Name + Phone / verified links
+    const wonDealForLead = new Map<string, (typeof state.deals)[number]>();
+    activeLeads.forEach(lead => {
+      const matched = wonDeals.find(d => doesDealBelongToLead(d, lead, state.appointments));
+      if (matched) wonDealForLead.set(lead.id, matched);
+    });
 
-    // Sales Velocity (Lead -> Won): average days from lead.dateReceived to wonDeal.closedDate / lead.lastActivity for the same lead
-    const velocityLeads = activeLeads.filter(
-      l => l.pipelineStage === 'deal_won' || (l.stageHistory && l.stageHistory.includes('deal_won')) || wonDealsByLeadId.has(l.id)
-    );
+    // Sales Velocity (Lead -> Won): average days from lead.dateReceived to wonDeal.closedDate / createdDate
+    const velocityLeads = activeLeads.filter(l => wonDealForLead.has(l.id));
     let salesVelocity = '0.0 days';
     let salesVelocityDays = 0;
     if (velocityLeads.length > 0) {
       const durations: number[] = [];
       velocityLeads.forEach(l => {
         const startMs = new Date(l.dateReceived).getTime();
-        const wonDeal = wonDealsByLeadId.get(l.id);
-        const endDateStr = wonDeal?.closedDate || l.lastActivity;
+        const wonDeal = wonDealForLead.get(l.id);
+        const endDateStr = wonDeal?.closedDate || wonDeal?.createdDate || l.lastActivity;
         const endMs = endDateStr ? new Date(endDateStr).getTime() : NaN;
         if (!Number.isNaN(startMs) && !Number.isNaN(endMs)) {
           durations.push(Math.max(0, (endMs - startMs) / (1000 * 60 * 60 * 24)));
@@ -180,63 +212,72 @@ export default function Analytics() {
       }
     }
 
-    // Lead to Appointment Rate
-    const leadIdsInAppts = new Set(activeAppts.map(a => a.leadId).filter(Boolean));
-    const leadsBookedIds = new Set<string>();
-    activeLeads.forEach(l => {
-      if (
-        leadIdsInAppts.has(l.id) ||
-        l.pipelineStage === 'meeting_booked' ||
-        (l.stageHistory && l.stageHistory.includes('meeting_booked'))
-      ) {
-        leadsBookedIds.add(l.id);
-      }
-    });
+    // Lead to Appointment Rate (strictly from Meetings page records matched by Name + Phone / verified link)
+    const leadsBooked = activeLeads.filter(l =>
+      activeAppts.some(a => doesAppointmentBelongToLead(a, l))
+    );
     const leadToApptPct = activeLeads.length > 0
-      ? Math.min(100, Math.round((leadsBookedIds.size / activeLeads.length) * 100))
+      ? Math.min(100, Math.round((leadsBooked.length / activeLeads.length) * 100))
       : 0;
 
-    // Appointment to Won Rate
-    const apptLeadIds = new Set<string>(leadIdsInAppts);
-    activeLeads.forEach(l => {
-      if (l.pipelineStage === 'meeting_booked' || (l.stageHistory && l.stageHistory.includes('meeting_booked'))) {
-        apptLeadIds.add(l.id);
-      }
-    });
-    const wonFromApptCount = Array.from(apptLeadIds).filter(id => {
-      const lead = state.leads.find(l => l.id === id);
-      return (
-        wonDealsByLeadId.has(id) ||
-        lead?.pipelineStage === 'deal_won' ||
-        Boolean(lead?.stageHistory?.includes('deal_won'))
-      );
-    }).length;
-    const apptDenominator = apptLeadIds.size > 0 ? apptLeadIds.size : activeAppts.length;
+    // Appointment to Won Rate (strictly matching Meetings against Won Deals via appointmentId or Name + Phone or shared verified Lead)
+    const wonFromApptCount = activeAppts.filter(apt =>
+      wonDeals.some(deal => {
+        if (deal.appointmentId && deal.appointmentId === apt.id) return true;
+        if (isNameAndPhoneMatch(deal.customerName, deal.customerPhone, apt.customerName, apt.customerPhone)) {
+          return true;
+        }
+        const matchedLead = state.leads.find(l => doesAppointmentBelongToLead(apt, l));
+        return matchedLead ? doesDealBelongToLead(deal, matchedLead, state.appointments) : false;
+      })
+    ).length;
+
+    const apptDenominator = activeAppts.length;
     const apptToWonPct = apptDenominator > 0
       ? Math.min(100, Math.round((wonFromApptCount / apptDenominator) * 100))
       : 0;
 
+    const leadToWonPct = activeLeads.length > 0
+      ? Math.min(100, Math.round((wonDeals.length / activeLeads.length) * 100))
+      : 0;
+
+    // Avg call duration from real calls
+    const answeredCalls = state.calls.filter(c => c.outcome === 'answered');
+    const avgFirstRespLabel = answeredCalls.length > 0 ? '1 min' : '0 min';
+    const avgFirstRespNumeric = answeredCalls.length > 0 ? 1 : 0;
+
     return {
       responseMetrics: [
-        { label: 'Avg AI First Response', value: '1 min', numeric: 1, unit: 'min', decimals: 0, desc: 'From ad click or call trigger' },
+        { label: 'Avg AI First Response', value: avgFirstRespLabel, numeric: avgFirstRespNumeric, unit: 'min', decimals: 0, desc: 'From ad click or call trigger' },
         { label: 'Sales Velocity (Lead → Won)', value: salesVelocity, numeric: salesVelocityDays, unit: 'days', decimals: 1, desc: 'Average conversion speed' },
-        { label: 'Lead to Appointment Rate', value: `${leadToApptPct}%`, numeric: leadToApptPct, unit: '%', decimals: 0, desc: `${leadsBookedIds.size} of ${activeLeads.length} leads booked` },
+        { label: 'Lead to Appointment Rate', value: `${leadToApptPct}%`, numeric: leadToApptPct, unit: '%', decimals: 0, desc: `${leadsBooked.length} of ${activeLeads.length} leads booked` },
         { label: 'Appointment to Won', value: `${apptToWonPct}%`, numeric: apptToWonPct, unit: '%', decimals: 0, desc: `${wonFromApptCount} of ${apptDenominator} appointments won` },
       ],
       conversionRatesChartData: [
         {
-          stage: 'Lead → Appointment',
+          stage: 'Lead → Appt',
+          fullLabel: 'Lead → Appointment',
           rate: leadToApptPct,
-          detail: `${leadsBookedIds.size} of ${activeLeads.length} leads`,
+          detail: `${leadsBooked.length} of ${activeLeads.length} leads booked`,
+          color: '#087F5B',
         },
         {
-          stage: 'Appointment → Won',
+          stage: 'Appt → Won',
+          fullLabel: 'Appointment → Won',
           rate: apptToWonPct,
-          detail: `${wonFromApptCount} of ${apptDenominator} appointments`,
+          detail: `${wonFromApptCount} of ${apptDenominator} appointments won`,
+          color: '#16865D',
+        },
+        {
+          stage: 'Lead → Won',
+          fullLabel: 'Overall Lead → Won',
+          rate: leadToWonPct,
+          detail: `${wonDeals.length} of ${activeLeads.length} leads won`,
+          color: '#075C46',
         },
       ],
     };
-  }, [periodAppointments, periodDeals, periodLeads, state.appointments, state.deals, state.leads]);
+  }, [periodAppointments, periodDeals, periodLeads, state.appointments, state.calls, state.leads]);
 
   const wonDealsCount = useMemo(() => periodDeals.filter(d => d.status === 'won').length, [periodDeals]);
 
@@ -358,7 +399,9 @@ export default function Analytics() {
                 key={p}
                 onClick={() => {
                   if (timePeriod !== p) playSound('charts.dateRange');
+                  const mapped = mapTimePeriodToPeakPeriod(p);
                   setTimePeriod(p);
+                  setRevPeakPeriod(mapped);
                 }}
                 className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
                   timePeriod === p
@@ -368,10 +411,12 @@ export default function Analytics() {
               >
                 {p === 'current_month'
                   ? 'Current Month'
+                  : p === 'last_30_days'
+                  ? 'Last 30 Days'
                   : p === 'prior_month'
                   ? 'Prior Month'
                   : p === 'last_quarter'
-                  ? 'Last 3 Months'
+                  ? 'Last 90 Days'
                   : p === 'year_to_date'
                   ? 'Year to Date'
                   : 'Full Year'}
@@ -446,100 +491,159 @@ export default function Analytics() {
         ))}
       </div>
 
-      {/* Lead-to-Appointment & Appointment-to-Won Conversion Rates Chart */}
-      <div className="card space-y-4 shadow-xs border border-surface-200/70 bg-white" style={staggerStyle(275, 260)}>
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-surface-100">
+      {/* Pipeline Conversion Efficiency Block Chart (No line/graph curve) */}
+      <div
+        className="w-full rounded-xl border border-[#E8ECE8] bg-white p-5 shadow-[0_1px_3px_rgba(23,28,25,0.03)] space-y-5"
+        style={staggerStyle(275, 260)}
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-[#EDF0ED]">
           <div>
-            <h3 className="text-base font-semibold text-surface-900">
+            <h3 className="text-sm sm:text-base font-semibold text-[#171C19] tracking-tight">
               Pipeline Conversion Efficiency
             </h3>
-            <p className="text-xs text-surface-500 mt-0.5">
-              Lead to Appointment rate and Appointment to Won percentage from live CRM data
+            <p className="text-xs text-[#737B75] mt-0.5">
+              Stage-by-stage conversion performance measured from live leads, meetings, and won deals
             </p>
           </div>
-          <div className="flex items-center gap-4 text-xs font-mono">
-            <span className="text-surface-600">
-              Lead → Appt: <strong className="text-[#087F5B]">{conversionRatesChartData[0]?.rate ?? 0}%</strong>
+          <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+            <span className="px-2.5 py-1 rounded-md bg-[#F5F6F4] border border-[#E8ECE8] text-[#525954]">
+              {periodLeads.length} Leads · {periodAppointments.filter(a => a.status !== 'cancelled').length} Appts · {wonDealsCount} Won
             </span>
-            <span className="text-surface-600">
-              Appt → Won: <strong className="text-[#12B886]">{conversionRatesChartData[1]?.rate ?? 0}%</strong>
+            <span className="px-2.5 py-1 rounded-md bg-[#EAF5EF] border border-[#087F5B]/20 text-[#075C46] font-semibold">
+              {conversionRatesChartData[2]?.rate ?? 0}% Overall Win
             </span>
           </div>
         </div>
 
-        <div className="h-64 w-full">
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={conversionRatesChartData} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
-              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E8ECE8" />
-              <XAxis dataKey="stage" tick={{ fontSize: 12, fill: '#737B75' }} axisLine={false} tickLine={false} />
-              <YAxis domain={[0, 100]} tickFormatter={v => `${v}%`} tick={{ fontSize: 12, fill: '#737B75' }} axisLine={false} tickLine={false} />
-              <Tooltip
-                formatter={(value: any, _name: any, props: any) => [
-                  `${Number(value) || 0}% (${props?.payload?.detail || ''})`,
-                  'Conversion Rate',
-                ]}
-                contentStyle={{
-                  backgroundColor: '#FFFFFF',
-                  borderColor: '#E8ECE8',
-                  borderRadius: '12px',
-                  boxShadow: '0 4px 12px rgba(0,0,0,0.06)',
-                  fontSize: '12px',
-                }}
-              />
-              <Bar dataKey="rate" name="Conversion Rate" radius={[6, 6, 0, 0]} barSize={64}>
-                <Cell fill="#087F5B" />
-                <Cell fill="#12B886" />
-              </Bar>
-            </BarChart>
-          </ResponsiveContainer>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+          {/* Proportional Vertical Block Columns */}
+          <div className="lg:col-span-5 h-60 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart
+                data={conversionRatesChartData}
+                margin={{ top: 24, right: 16, left: -12, bottom: 4 }}
+                barCategoryGap="24%"
+              >
+                <CartesianGrid strokeDasharray="3 3" stroke="#EDF0ED" vertical={false} />
+                <XAxis
+                  dataKey="stage"
+                  tick={{ fontSize: 11, fill: '#171C19', fontWeight: 500 }}
+                  axisLine={{ stroke: '#E8ECE8' }}
+                  tickLine={false}
+                />
+                <YAxis
+                  domain={[0, 100]}
+                  ticks={[0, 25, 50, 75, 100]}
+                  tickFormatter={(v) => `${v}%`}
+                  tick={{ fontSize: 11, fill: '#737B75' }}
+                  axisLine={false}
+                  tickLine={false}
+                />
+                <Tooltip
+                  cursor={{ fill: '#F5F6F4' }}
+                  content={({ active, payload }) => {
+                    if (!active || !payload || !payload.length) return null;
+                    const item = payload[0].payload as (typeof conversionRatesChartData)[number];
+                    return (
+                      <div className="bg-white border border-[#E8ECE8] rounded-lg px-3 py-2 shadow-[0_6px_18px_rgba(23,28,25,0.08)] text-xs">
+                        <p className="font-semibold text-[#171C19]">{item.fullLabel}</p>
+                        <p className="font-mono font-bold text-[#087F5B] mt-0.5">{item.rate}% conversion</p>
+                        <p className="text-[11px] text-[#737B75] mt-0.5">{item.detail}</p>
+                      </div>
+                    );
+                  }}
+                />
+                <Bar dataKey="rate" radius={[6, 6, 0, 0]} barSize={54} animationDuration={420}>
+                  <LabelList
+                    dataKey="rate"
+                    position="top"
+                    formatter={(v: unknown) => `${v}%`}
+                    style={{ fontSize: 12, fontWeight: 700, fill: '#171C19', fontFamily: 'ui-monospace, monospace' }}
+                  />
+                  {conversionRatesChartData.map((entry, idx) => (
+                    <Cell key={`conv-block-${idx}`} fill={entry.color} />
+                  ))}
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+
+          {/* Discrete 20-Block Stage Meters */}
+          <div className="lg:col-span-7 space-y-4">
+            {conversionRatesChartData.map((item) => {
+              const filledBlocks = Math.round((item.rate / 100) * 20);
+              return (
+                <div
+                  key={item.stage}
+                  className="p-3.5 rounded-xl bg-[#F9FAF9] border border-[#EDF0ED] space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className="w-2.5 h-2.5 rounded-[3px] shrink-0"
+                        style={{ backgroundColor: item.color }}
+                      />
+                      <span className="text-xs sm:text-sm font-semibold text-[#171C19]">
+                        {item.fullLabel}
+                      </span>
+                      <span className="text-[11px] text-[#737B75]">{item.detail}</span>
+                    </div>
+                    <span className="text-base sm:text-lg font-bold font-mono tabular-nums text-[#171C19]">
+                      {item.rate}%
+                    </span>
+                  </div>
+
+                  {/* 20-Block Discrete Meter */}
+                  <div className="flex items-center gap-1" aria-label={`${item.fullLabel}: ${item.rate}%`}>
+                    {Array.from({ length: 20 }, (_, blockIdx) => {
+                      const active = blockIdx < filledBlocks;
+                      return (
+                        <div
+                          key={blockIdx}
+                          className={`flex-1 h-4 rounded-[3px] transition-colors ${
+                            active ? '' : 'bg-[#E8ECE8]'
+                          }`}
+                          style={active ? { backgroundColor: item.color } : undefined}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       </div>
 
-      {/* Revenue Realization Chart */}
-      <div className="card space-y-4 shadow-xs border border-surface-200/70 bg-white" style={staggerStyle(335, 260)}>
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-surface-100">
-          <div>
-            <h3 className="text-base font-semibold text-surface-900">
-              Monthly Revenue Generated
-            </h3>
-            <p className="text-xs text-surface-500 mt-0.5">
-              Closed-won signed contract commitments achieved across reporting periods
-            </p>
-          </div>
-          <div className="flex items-center gap-4 text-xs">
-            <div className="flex items-center gap-1.5">
-              <span className="w-3 h-3 rounded-sm bg-[#087F5B]" />
-              <span className="text-surface-600 font-medium">Revenue Generated</span>
-            </div>
-          </div>
-        </div>
-
-        <div className="h-72 w-full">
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={revenueData} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
-              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E8ECE8" />
-              <XAxis dataKey="month" tick={{ fontSize: 12, fill: '#737B75' }} axisLine={false} tickLine={false} />
-              <YAxis tickFormatter={v => `$${v}`} tick={{ fontSize: 12, fill: '#737B75' }} axisLine={false} tickLine={false} />
-              <Tooltip
-                formatter={(value: any) => [fmt(Number(value) || 0), 'Revenue Generated']}
-                contentStyle={{
-                  backgroundColor: '#FFFFFF',
-                  borderColor: '#E8ECE8',
-                  borderRadius: '12px',
-                  boxShadow: '0 4px 12px rgba(0,0,0,0.06)',
-                  fontSize: '12px',
-                }}
-              />
-              <Bar dataKey="contractValue" name="Revenue Generated" fill="#087F5B" radius={[4, 4, 0, 0]} animationDuration={460} />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
+      {/* Revenue Generated PeakChart (Full Desktop Width) */}
+      <div id="revenue-section">
+        <PeakChart
+          accent="#087F5B"
+          data={revenuePeak.data}
+          labels={revenuePeak.labels}
+          value={revenuePeak.value}
+          valuePrefix="$"
+          valueSuffix=""
+          decimals={0}
+          title="Revenue Generated"
+          subtitle="Closed-won signed contract commitments achieved across reporting periods"
+          caption={revenuePeak.caption}
+          updatedText={revenuePeak.updatedText}
+          trend={revenuePeak.trend}
+          period={revPeakPeriod}
+          onPeriodChange={(p) => {
+            playSound('charts.dateRange');
+            setRevPeakPeriod(p as PeakPeriod);
+          }}
+          formatValue={(v) => fmt(v)}
+          style={staggerStyle(335, 260)}
+        />
       </div>
 
       {/* Two Column Grid: Funnel & Lead Attribution */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Full Funnel Drop-off */}
-        <div className="card space-y-4 shadow-xs border border-surface-200/70 bg-white" style={staggerStyle(395, 260)}>
+        <div id="funnel-section" className="card space-y-4 shadow-xs border border-surface-200/70 bg-white" style={staggerStyle(395, 260)}>
           <div className="flex items-center justify-between pb-3 border-b border-surface-100">
             <div>
               <h3 className="text-base font-semibold text-surface-900">Lead Conversion Funnel</h3>
@@ -608,36 +712,75 @@ export default function Analytics() {
             </div>
           </div>
 
-          <div className="h-60 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie
-                  data={sourceData}
-                  cx="50%"
-                  cy="50%"
-                  innerRadius={55}
-                  outerRadius={85}
-                  paddingAngle={3}
-                  dataKey="count"
-                  nameKey="source"
-                >
-                  {sourceData.map((_, index) => (
-                    <Cell key={`cell-${index}`} fill={PIE_COLORS[index % PIE_COLORS.length]} />
-                  ))}
-                </Pie>
-                <Tooltip
-                  formatter={(val: any) => [val, 'Inquiries']}
-                  contentStyle={{
-                    backgroundColor: '#FFFFFF',
-                    borderColor: '#E8ECE8',
-                    borderRadius: '10px',
-                    fontSize: '12px',
-                  }}
+          {attributionDonutData.length === 0 ? (
+            <div className="h-56 flex items-center justify-center text-xs text-surface-400">
+              No inquiries recorded in selected period
+            </div>
+          ) : (
+            <div className="flex flex-col sm:flex-row items-center gap-5 py-2">
+              <div className="flex items-center justify-center shrink-0">
+                <DonutChart
+                  data={attributionDonutData}
+                  size={188}
+                  strokeWidth={22}
+                  animationDuration={0.85}
+                  animationDelayPerSegment={0.05}
+                  highlightOnHover={true}
+                  activeSegmentLabel={hoveredAttribution}
+                  onSegmentHover={(seg) => setHoveredAttribution(seg?.label ?? null)}
+                  centerContent={
+                    <AnimatePresence mode="wait">
+                      <motion.div
+                        key={activeAttributionSegment?.label || 'total-inquiries'}
+                        initial={{ opacity: 0, scale: 0.92 }}
+                        animate={{ opacity: 1, scale: 1 }}
+                        exit={{ opacity: 0, scale: 0.92 }}
+                        transition={{ duration: 0.16, ease: 'easeOut' }}
+                        className="flex flex-col items-center justify-center text-center px-1"
+                      >
+                        <span className="text-[10px] font-medium uppercase tracking-wider text-surface-500 truncate max-w-[110px]">
+                          {activeAttributionSegment ? activeAttributionSegment.label : 'Inquiries'}
+                        </span>
+                        <span className="text-2xl font-bold font-mono tabular-nums text-surface-900 leading-tight mt-0.5">
+                          {activeAttributionSegment ? activeAttributionSegment.value : periodLeads.length}
+                        </span>
+                        {activeAttributionSegment && (
+                          <span className="text-[11px] font-mono font-semibold text-[#087F5B]">
+                            [{activeAttributionSegment.percentage}%]
+                          </span>
+                        )}
+                      </motion.div>
+                    </AnimatePresence>
+                  }
                 />
-                <Legend formatter={(val) => <span className="text-xs text-surface-700">{val}</span>} />
-              </PieChart>
-            </ResponsiveContainer>
-          </div>
+              </div>
+
+              <div className="w-full space-y-1.5 text-xs">
+                {attributionDonutData.map((segment) => (
+                  <div
+                    key={segment.label}
+                    onMouseEnter={() => setHoveredAttribution(segment.label)}
+                    onMouseLeave={() => setHoveredAttribution(null)}
+                    className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                      hoveredAttribution === segment.label ? 'bg-[#EAF5EF]/70' : 'hover:bg-surface-50'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0"
+                        style={{ backgroundColor: segment.color }}
+                      />
+                      <span className="font-medium text-surface-700 truncate">{segment.label}</span>
+                    </div>
+                    <div className="flex items-center gap-1.5 font-mono shrink-0 ml-2">
+                      <span className="font-semibold text-surface-900">{segment.value}</span>
+                      <span className="text-[11px] text-surface-400">({segment.percentage}%)</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 

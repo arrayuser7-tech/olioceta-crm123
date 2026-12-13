@@ -1,4 +1,5 @@
 import type { Appointment, Deal, Lead, LeadStatus } from '../types';
+import { doesAppointmentBelongToLead, doesDealBelongToLead } from './entityMatching';
 
 export const LEAD_STATUS_OPTIONS: { value: LeadStatus; label: string }[] = [
   { value: 'new', label: 'New' },
@@ -56,13 +57,13 @@ function getDealRecencyScore(deal: Deal): number {
 }
 
 /**
- * Resolves a lead's authoritative lifecycle status from:
+ * Resolves a lead's authoritative lifecycle status from page records (Deals & Meetings):
  * 1. Deals (`won` -> 'won', `pending` -> 'dealed', `lost` -> 'lost')
  * 2. Appointments (`upcoming`/`completed` -> 'booked', `cancelled` -> 'cancelled')
  * 3. Age since `dateReceived` (within 24h -> 'new', outside 24h -> 'regular')
  */
 export function resolveLeadStatus(
-  lead: Pick<Lead, 'id' | 'status' | 'dateReceived'>,
+  lead: Pick<Lead, 'id' | 'name' | 'phone' | 'status' | 'dateReceived' | 'isDeleted'>,
   appointments: Appointment[] = [],
   deals: Deal[] = [],
   options?: { nowMs?: number; forceFromEntities?: boolean },
@@ -70,8 +71,8 @@ export function resolveLeadStatus(
   const nowMs = options?.nowMs ?? Date.now();
   const forceFromEntities = options?.forceFromEntities ?? false;
 
-  // 1. Deals take highest lifecycle precedence
-  const leadDeals = deals.filter(d => d.leadId === lead.id && !d.isDeleted);
+  // 1. Deals take highest lifecycle precedence (matched by Name+Phone, appointmentId link, or verified leadId)
+  const leadDeals = deals.filter(d => doesDealBelongToLead(d, lead, appointments));
   if (leadDeals.length > 0) {
     // Pick the most recent deal by timestamp/date (preserving array order as tie-breaker since newest deals are first)
     let latestDeal = leadDeals[0];
@@ -90,7 +91,7 @@ export function resolveLeadStatus(
   }
 
   // 2. Appointments (booked / rescheduled -> 'booked', all cancelled -> 'cancelled')
-  const leadAppointments = appointments.filter(a => a.leadId === lead.id && !a.isDeleted);
+  const leadAppointments = appointments.filter(a => doesAppointmentBelongToLead(a, lead));
   if (leadAppointments.length > 0) {
     const hasBookedAppointment = leadAppointments.some(
       a => a.status === 'upcoming' || a.status === 'completed',
@@ -108,6 +109,7 @@ export function resolveLeadStatus(
     !rawStatus ||
     rawStatus === 'new' ||
     rawStatus === 'regular' ||
+    (rawStatus === 'booked' && leadAppointments.length > 0) ||
     LEGACY_LEAD_STATUSES.has(rawStatus) ||
     !VALID_LEAD_STATUSES.has(rawStatus)
   ) {

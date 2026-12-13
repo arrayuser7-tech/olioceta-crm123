@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useCRM } from '@/context/CRMContext';
+import { MEETINGS_TABS, buildTabUrl, resolveTabWithFallback } from '@/utils/tabRouting';
 import {
   StatusBadge,
   TabGroup,
@@ -31,19 +32,34 @@ import {
   Info,
   Filter,
   X,
+  Phone,
 } from 'lucide-react';
-import type { Appointment, AppointmentStatus, Lead } from '@/types';
+import type { Appointment, AppointmentStatus } from '@/types';
 import { playSound } from '@/services/audio/AudioManager';
 import { useReactiveNow, parseLocalDate, filterAppointmentsByPeriod, getDateRange } from '@/utils/dateFilters';
+import {
+  findMatchingLead,
+  resolveAppointmentPhone,
+} from '@/utils/entityMatching';
+import { isAppointmentRescheduled } from '@/utils/appointmentLifecycle';
 
 type CalendarViewMode = 'day' | 'week' | 'month' | 'list';
 
 export default function Meetings() {
   const { state, dispatch } = useCRM();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const { tab: routeTab } = useParams<{ tab?: string }>();
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const statusParam = searchParams.get('status');
   const viewParam = searchParams.get('view');
   const periodParam = searchParams.get('period');
+
+  const { activeTab: activeStatusFilter, isInvalidRouteTab } = resolveTabWithFallback(
+    MEETINGS_TABS,
+    'all',
+    routeTab,
+    statusParam,
+  );
 
   // Active view: 'day' | 'week' | 'month' | 'list'
   const [viewMode, setViewMode] = useState<CalendarViewMode>(() => {
@@ -52,17 +68,13 @@ export default function Meetings() {
     }
     return statusParam ? 'list' : 'week';
   });
-  const [activeStatusFilter, setActiveStatusFilter] = useState<string>(() => statusParam || 'all');
   const [searchQuery, setSearchQuery] = useState('');
 
   useEffect(() => {
-    if (statusParam) {
-      setActiveStatusFilter(statusParam);
-    }
     if (viewParam && ['day', 'week', 'month', 'list'].includes(viewParam)) {
       setViewMode(viewParam as CalendarViewMode);
     }
-  }, [statusParam, viewParam]);
+  }, [viewParam]);
 
   const now = useReactiveNow();
 
@@ -89,6 +101,13 @@ export default function Meetings() {
   const [isRescheduleOpen, setIsRescheduleOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
+  const activeSelectedApt = useMemo(() => {
+    if (!selectedApt) return null;
+    const live = state.appointments.find(a => a.id === selectedApt.id);
+    if (!live || live.isDeleted) return null;
+    return live;
+  }, [selectedApt, state.appointments]);
+
   // Appointment creation form state
   const [customerMode, setCustomerMode] = useState<'existing' | 'new'>('existing');
   const [leadSearch, setLeadSearch] = useState('');
@@ -99,7 +118,10 @@ export default function Meetings() {
   const [formPhone, setFormPhone] = useState('');
   const [formEmail, setFormEmail] = useState('');
   const [formType, setFormType] = useState('Whitening Consultation');
-  const [formDate, setFormDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [formDate, setFormDate] = useState(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  });
   const [formTime, setFormTime] = useState('10:00');
   const [formDuration, setFormDuration] = useState(30);
   const [formAssignedTo, setFormAssignedTo] = useState('Dr. Martinez');
@@ -119,12 +141,24 @@ export default function Meetings() {
     return businessHoursConfig[dayKey] || { open: '09:00', close: '17:00', closed: false };
   };
 
-  // Convert "09:00" to hour integer 9
-  const parseHour = (timeStr: string) => parseInt(timeStr.split(':')[0], 10);
+  // Convert "09:00" or "02:00 PM" to 24-hour integer
+  const parseHour = (timeStr: string) => {
+    if (!timeStr) return 9;
+    const raw = timeStr.trim();
+    const match = raw.match(/^(\d{1,2}):(\d{2})(?:\s*(am|pm))?/i);
+    if (!match) {
+      const fallback = parseInt(raw.split(':')[0], 10);
+      return Number.isNaN(fallback) ? 9 : fallback;
+    }
+    let h = parseInt(match[1], 10);
+    const meridiem = match[3]?.toLowerCase();
+    if (meridiem === 'pm' && h < 12) h += 12;
+    if (meridiem === 'am' && h === 12) h = 0;
+    return h;
+  };
 
-  // Timeline hours from business hours (e.g. 9 through 17)
+  // Timeline hours from business hours + any booked appointment hours so no booked slot is hidden
   const timelineHours = useMemo(() => {
-    // Collect min open and max close across working days to establish vertical scale
     let startHour = 9;
     let endHour = 17;
     Object.values(businessHoursConfig).forEach(cfg => {
@@ -135,12 +169,20 @@ export default function Meetings() {
         if (!isNaN(c) && c > endHour) endHour = c;
       }
     });
+    state.appointments.forEach(apt => {
+      if (apt.isDeleted) return;
+      const h = parseHour(apt.time);
+      if (!isNaN(h)) {
+        if (h < startHour) startHour = h;
+        if (h > endHour) endHour = h;
+      }
+    });
     const hours = [];
     for (let h = startHour; h <= endHour; h++) {
       hours.push(h);
     }
     return hours;
-  }, [businessHoursConfig]);
+  }, [businessHoursConfig, state.appointments]);
 
   // Format hour label: 9 -> "9:00 AM"
   const formatHourLabel = (h: number) => {
@@ -169,16 +211,18 @@ export default function Meetings() {
       // Search query
       if (searchQuery.trim()) {
         const q = searchQuery.trim().toLowerCase();
+        const resolvedPhone = resolveAppointmentPhone(apt, state.leads);
         const matchName = (apt.customerName || '').toLowerCase().includes(q);
+        const matchPhone = (resolvedPhone || '').toLowerCase().includes(q);
         const matchType = (apt.type || '').toLowerCase().includes(q);
         const matchLocation = (apt.location || '').toLowerCase().includes(q);
         const matchDoctor = (apt.assignedTo || '').toLowerCase().includes(q);
-        if (!matchName && !matchType && !matchLocation && !matchDoctor) return false;
+        if (!matchName && !matchPhone && !matchType && !matchLocation && !matchDoctor) return false;
       }
 
       return true;
     });
-  }, [periodScopedAppointments, activeStatusFilter, searchQuery]);
+  }, [periodScopedAppointments, activeStatusFilter, searchQuery, state.leads]);
 
   // Filter tabs count
   const statusTabs = [
@@ -279,9 +323,10 @@ export default function Meetings() {
 
   // ─── Lead Selection Search ───
   const matchingLeads = useMemo(() => {
-    if (!leadSearch.trim()) return state.leads.slice(0, 5);
+    const activeLeads = state.leads.filter(l => !l.isDeleted);
+    if (!leadSearch.trim()) return activeLeads.slice(0, 5);
     const q = leadSearch.trim().toLowerCase();
-    return state.leads.filter(l =>
+    return activeLeads.filter(l =>
       (l.name || '').toLowerCase().includes(q) ||
       (l.phone || '').toLowerCase().includes(q) ||
       (l.email || '').toLowerCase().includes(q)
@@ -292,8 +337,10 @@ export default function Meetings() {
   const handleCreateAppointment = (e: React.FormEvent) => {
     e.preventDefault();
 
-    let targetLeadId = selectedLeadId;
+    let targetLeadId = '';
     let customerName = '';
+    let customerPhone = '';
+    let customerEmail = '';
 
     if (customerMode === 'new') {
       if (!formName.trim() || !formPhone.trim()) {
@@ -302,45 +349,45 @@ export default function Meetings() {
         return;
       }
 
-      // Automatically create a new Lead in state
-      const newLeadId = `lead-${Date.now()}`;
-      const newLead: Lead = {
-        id: newLeadId,
-        name: formName.trim(),
-        phone: formPhone.trim(),
-        email: formEmail.trim() || `${formName.toLowerCase().replace(/\s+/g, '.')}@email.com`,
-        source: 'manual',
-        status: 'booked',
-        temperature: 'warm',
-        pipelineStage: 'meeting_booked',
-        stageHistory: ['leads', 'meeting_booked'],
-        dateReceived: new Date().toISOString(),
-        lastActivity: new Date().toISOString(),
-        customerIntent: formType,
-        aiSummary: `Appointment created for ${formType}.`,
-        notes: formNotes ? [formNotes] : [],
-        firstTouchSource: 'manual',
-        lastTouchSource: 'manual',
-      };
+      const cleanName = formName.trim();
+      const cleanPhone = formPhone.trim();
+      const cleanEmail = formEmail.trim();
+      const existingMatch = findMatchingLead(state.leads, {
+        name: cleanName,
+        phone: cleanPhone,
+      });
 
-      dispatch({ type: 'ADD_LEAD', lead: newLead });
-      targetLeadId = newLeadId;
-      customerName = formName.trim();
+      if (existingMatch) {
+        targetLeadId = existingMatch.id;
+        customerName = existingMatch.name;
+        customerPhone = existingMatch.phone || cleanPhone;
+        customerEmail = existingMatch.email || cleanEmail;
+      } else {
+        // Leave leadId empty so backend atomically creates & returns the new Lead for this Name + Phone
+        customerName = cleanName;
+        customerPhone = cleanPhone;
+        customerEmail = cleanEmail || `${(cleanName || 'contact').toLowerCase().replace(/\s+/g, '.')}@email.com`;
+      }
     } else {
       // Existing lead mode
-      const existing = state.leads.find(l => l.id === selectedLeadId);
+      const existing = state.leads.find(l => !l.isDeleted && l.id === selectedLeadId);
       if (!existing) {
         playSound('notifications.actionUnavailable');
         setToastMessage('Please select an existing lead or choose "Create New Customer".');
         return;
       }
+      targetLeadId = existing.id;
       customerName = existing.name;
+      customerPhone = existing.phone || '';
+      customerEmail = existing.email || '';
     }
 
     const createdApt: Appointment = {
       id: `apt-${Date.now()}`,
       leadId: targetLeadId,
       customerName,
+      customerPhone: customerPhone || undefined,
+      customerEmail: customerEmail || undefined,
       type: formType,
       date: formDate,
       time: formTime,
@@ -355,9 +402,12 @@ export default function Meetings() {
     };
 
     dispatch({ type: 'ADD_APPOINTMENT', appointment: createdApt });
+    if (activeStatusFilter !== 'all' && activeStatusFilter !== 'upcoming') {
+      navigate(buildTabUrl('/meetings', 'upcoming', searchParams, ['status']), { replace: true });
+    }
     playSound('appointments.booked');
     setIsCreateOpen(false);
-    setToastMessage(`Appointment booked for ${customerName}. Lead moved to Meeting Booked.`);
+    setToastMessage(`Appointment booked for ${customerName}.`);
 
     // Reset fields
     setFormName('');
@@ -394,18 +444,27 @@ export default function Meetings() {
   // Reschedule
   const handleRescheduleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedApt) return;
+    if (!activeSelectedApt) return;
+
+    const rescheduleMarker = `[Rescheduled to ${rescheduleData.date} at ${rescheduleData.time}]`;
+    const baseNotes = activeSelectedApt.notes || '';
+    const nextNotes = baseNotes.includes(rescheduleMarker)
+      ? baseNotes
+      : `${baseNotes}\n${rescheduleMarker}`.trim();
 
     const updated: Appointment = {
-      ...selectedApt,
+      ...activeSelectedApt,
       date: rescheduleData.date,
       time: rescheduleData.time,
       status: 'upcoming',
-      notes: `${selectedApt.notes || ''}\n[Rescheduled to ${rescheduleData.date} at ${rescheduleData.time}]`.trim(),
+      notes: nextNotes,
     };
 
     dispatch({ type: 'UPDATE_APPOINTMENT', appointment: updated });
     setSelectedApt(updated);
+    if (activeStatusFilter !== 'all' && activeStatusFilter !== 'upcoming') {
+      navigate(buildTabUrl('/meetings', 'upcoming', searchParams, ['status']), { replace: true });
+    }
     playSound('appointments.rescheduled');
     setIsRescheduleOpen(false);
     setToastMessage(`Rescheduled appointment for ${updated.customerName}.`);
@@ -414,6 +473,10 @@ export default function Meetings() {
   // Current day config for Day View
   const selectedDayConfig = getDayConfig(currentDate);
   const selectedDateStr = formatISODate(currentDate);
+
+  if (isInvalidRouteTab) {
+    return <Navigate to={buildTabUrl('/meetings', 'all', searchParams, ['status'])} replace />;
+  }
 
   return (
     <div className="space-y-5 pb-8">
@@ -507,8 +570,7 @@ export default function Meetings() {
           </div>
           <button
             onClick={() => {
-              setSearchParams({}, { replace: true });
-              setActiveStatusFilter('all');
+              navigate('/meetings/all', { replace: true });
             }}
             className="text-xs font-semibold text-[#087F5B] hover:text-[#075C46] underline flex items-center gap-1 cursor-pointer"
           >
@@ -526,16 +588,8 @@ export default function Meetings() {
         <TabGroup
           tabs={statusTabs}
           activeTab={activeStatusFilter}
-          onChange={(key) => {
-            setActiveStatusFilter(key);
-            const next = new URLSearchParams(searchParams);
-            if (key === 'all') {
-              next.delete('status');
-            } else {
-              next.set('status', key);
-            }
-            setSearchParams(next, { replace: true });
-          }}
+          onChange={() => {}}
+          getTabHref={(key) => buildTabUrl('/meetings', key, searchParams, ['status'])}
         />
 
         <div className="flex items-center gap-2">
@@ -660,7 +714,9 @@ export default function Meetings() {
                                   <span className="font-semibold">{apt.customerName}</span>
                                   <span className="text-[11px] text-[#737B75]">• {apt.type}</span>
                                 </div>
-                                <StatusBadge status={apt.status} />
+                                <StatusBadge
+                                  status={isAppointmentRescheduled(apt, state.activities) ? 'rescheduled' : apt.status}
+                                />
                               </div>
                               <div className="flex items-center gap-3 mt-1 text-[11px] text-[#737B75]">
                                 <span className="font-mono">{apt.time} ({apt.duration} min)</span>
@@ -922,6 +978,14 @@ export default function Meetings() {
                         <span className="font-semibold text-[#171C19] text-xs block">
                           {apt.customerName}
                         </span>
+                        {(() => {
+                          const aptPhone = resolveAppointmentPhone(apt, state.leads);
+                          return aptPhone ? (
+                            <span className="text-[11px] text-[#737B75] font-mono block mt-0.5">
+                              {aptPhone}
+                            </span>
+                          ) : null;
+                        })()}
                       </td>
                       <td>
                         <span className="text-xs text-[#737B75]">{apt.type}</span>
@@ -945,7 +1009,9 @@ export default function Meetings() {
                         </span>
                       </td>
                       <td>
-                        <StatusBadge status={apt.status} />
+                        <StatusBadge
+                          status={isAppointmentRescheduled(apt, state.activities) ? 'rescheduled' : apt.status}
+                        />
                       </td>
                       <td className="text-right" onClick={e => e.stopPropagation()}>
                         <button
@@ -1042,9 +1108,7 @@ export default function Meetings() {
                         <span className="block text-[#171C19]">{l.name}</span>
                         <span className="text-[11px] text-[#737B75]">{[l.phone, l.email].filter(Boolean).join(' • ') || 'No contact info'}</span>
                       </div>
-                      <span className="badge bg-[#F5F6F4] text-[#737B75] text-[10px]">
-                        Stage: {(l.pipelineStage || 'leads').replace(/_/g, ' ')}
-                      </span>
+                      <StatusBadge status={l.status} />
                     </div>
                   );
                 })}
@@ -1055,7 +1119,7 @@ export default function Meetings() {
             <div className="space-y-3 p-3.5 rounded-xl border border-[#087F5B]/30 bg-[#EAF5EF]/20">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-[#075C46]">
                 <UserPlus size={14} />
-                <span>New Customer Information (Will be auto-added to Leads & Pipeline)</span>
+                <span>New Customer Information (Will be auto-added to Leads)</span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -1194,65 +1258,81 @@ export default function Meetings() {
       </Modal>
 
       {/* ─── APPOINTMENT DETAILS MODAL ─── */}
-      {selectedApt && (
+      {activeSelectedApt && (
         <Modal
-          open={!!selectedApt}
+          open={!!activeSelectedApt}
           onClose={() => setSelectedApt(null)}
-          title={`Appointment: ${selectedApt.customerName}`}
+          title={`Appointment: ${activeSelectedApt.customerName}`}
           size="lg"
         >
           <div className="space-y-5">
             <div className="flex items-center justify-between p-3.5 rounded-xl bg-[#F5F6F4] border border-[#E8ECE8]">
               <div>
-                <h4 className="text-sm font-semibold text-[#171C19]">{selectedApt.type}</h4>
-                <p className="text-xs text-[#737B75] mt-0.5">Assigned to: {selectedApt.assignedTo || 'Practice Staff'}</p>
+                <h4 className="text-sm font-semibold text-[#171C19]">{activeSelectedApt.type}</h4>
+                <p className="text-xs text-[#737B75] mt-0.5 flex flex-wrap items-center gap-2">
+                  <span>Assigned to: {activeSelectedApt.assignedTo || 'Practice Staff'}</span>
+                  {(() => {
+                    const phone = resolveAppointmentPhone(activeSelectedApt, state.leads);
+                    return phone ? (
+                      <span className="inline-flex items-center gap-1 font-mono text-[#171C19]">
+                        • <Phone size={11} className="text-[#087F5B]" /> {phone}
+                      </span>
+                    ) : null;
+                  })()}
+                </p>
               </div>
-              <StatusBadge status={selectedApt.status} />
+              <StatusBadge
+                status={
+                  isAppointmentRescheduled(activeSelectedApt, state.activities)
+                    ? 'rescheduled'
+                    : activeSelectedApt.status
+                }
+              />
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="p-3 rounded-lg border border-[#E8ECE8] bg-white">
                 <span className="text-[10px] uppercase font-semibold text-[#737B75] block">Date</span>
-                <span className="text-xs font-semibold text-[#171C19] mt-0.5 block">{selectedApt.date}</span>
+                <span className="text-xs font-semibold text-[#171C19] mt-0.5 block">{activeSelectedApt.date}</span>
               </div>
               <div className="p-3 rounded-lg border border-[#E8ECE8] bg-white">
                 <span className="text-[10px] uppercase font-semibold text-[#737B75] block">Time & Duration</span>
-                <span className="text-xs font-semibold text-[#171C19] mt-0.5 block">{selectedApt.time} ({selectedApt.duration}m)</span>
+                <span className="text-xs font-semibold text-[#171C19] mt-0.5 block">{activeSelectedApt.time} ({activeSelectedApt.duration}m)</span>
               </div>
               <div className="p-3 rounded-lg border border-[#E8ECE8] bg-white">
                 <span className="text-[10px] uppercase font-semibold text-[#737B75] block">Location</span>
-                <span className="text-xs font-semibold text-[#171C19] mt-0.5 block truncate">{selectedApt.location}</span>
+                <span className="text-xs font-semibold text-[#171C19] mt-0.5 block truncate">{activeSelectedApt.location}</span>
               </div>
             </div>
 
             <div className="border border-[#E8ECE8] rounded-lg p-3 bg-white">
               <span className="text-xs font-semibold text-[#171C19] block mb-1">Appointment Notes</span>
               <p className="text-xs text-[#737B75] whitespace-pre-line leading-relaxed">
-                {selectedApt.notes || 'No notes logged for this appointment.'}
+                {activeSelectedApt.notes || 'No notes logged for this appointment.'}
               </p>
             </div>
 
-            {selectedApt.outcome && (
+            {activeSelectedApt.outcome && (
               <div className="p-3 rounded-lg bg-[#EAF5EF] border border-[#087F5B]/20 text-xs text-[#075C46]">
                 <strong className="block mb-0.5">Completed Outcome:</strong>
-                <p>{selectedApt.outcome}</p>
+                <p>{activeSelectedApt.outcome}</p>
               </div>
             )}
 
             {/* Actions */}
             <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[#EDF0ED]">
               <div className="flex flex-wrap items-center gap-2">
-                {selectedApt.status === 'upcoming' && (
+                {activeSelectedApt.status === 'upcoming' && (
                   <>
                     <button
-                      onClick={() => handleUpdateStatus(selectedApt, 'completed', 'Consultation finished successfully.')}
+                      onClick={() => handleUpdateStatus(activeSelectedApt, 'completed', 'Consultation finished successfully.')}
                       className="btn-primary text-xs py-1.5 bg-[#087F5B] hover:bg-[#075C46]"
                     >
                       <CheckCircle2 size={14} /> Mark Completed
                     </button>
                     <button
                       onClick={() => {
-                        setRescheduleData({ date: selectedApt.date, time: selectedApt.time });
+                        setRescheduleData({ date: activeSelectedApt.date, time: activeSelectedApt.time });
                         setIsRescheduleOpen(true);
                       }}
                       className="btn-secondary text-xs py-1.5"
@@ -1260,23 +1340,23 @@ export default function Meetings() {
                       Reschedule
                     </button>
                     <button
-                      onClick={() => handleUpdateStatus(selectedApt, 'cancelled')}
+                      onClick={() => handleUpdateStatus(activeSelectedApt, 'cancelled')}
                       className="btn-danger text-xs py-1.5"
                     >
                       <XCircle size={14} /> Cancel
                     </button>
                     <button
-                      onClick={() => handleUpdateStatus(selectedApt, 'no_show')}
+                      onClick={() => handleUpdateStatus(activeSelectedApt, 'no_show')}
                       className="btn-secondary text-xs py-1.5 text-[#C44D4D]"
                     >
                       Mark No-Show
                     </button>
                   </>
                 )}
-                {(selectedApt.status === 'cancelled' || selectedApt.status === 'no_show') && (
+                {(activeSelectedApt.status === 'cancelled' || activeSelectedApt.status === 'no_show') && (
                   <button
                     onClick={() => {
-                      setRescheduleData({ date: selectedApt.date, time: selectedApt.time });
+                      setRescheduleData({ date: activeSelectedApt.date, time: activeSelectedApt.time });
                       setIsRescheduleOpen(true);
                     }}
                     className="btn-primary text-xs py-1.5 bg-[#087F5B] hover:bg-[#075C46]"
