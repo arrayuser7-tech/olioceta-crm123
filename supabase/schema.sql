@@ -875,6 +875,85 @@ GRANT EXECUTE ON FUNCTION rpc_check_pin_lockout(TEXT, INTEGER) TO service_role;
 GRANT EXECUTE ON FUNCTION rpc_record_failed_pin_attempt(TEXT, INTEGER, INTEGER, INTEGER) TO service_role;
 GRANT EXECUTE ON FUNCTION rpc_clear_pin_lockout(TEXT) TO service_role;
 
+-- ============================================================================
+-- PIN Verification & Change via pgcrypto (service_role only)
+-- ============================================================================
+CREATE EXTENSION IF NOT EXISTS "pgcrypto";
+
+CREATE OR REPLACE FUNCTION rpc_verify_pin(p_pin TEXT)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions, pg_temp
+AS $$
+DECLARE
+  v_hash TEXT;
+  v_norm_hash TEXT;
+BEGIN
+  IF p_pin IS NULL OR p_pin !~ '^\d{6}$' THEN
+    RETURN FALSE;
+  END IF;
+
+  SELECT pin_hash INTO v_hash
+  FROM business_settings
+  WHERE id = 'default';
+
+  IF v_hash IS NULL OR v_hash = '' THEN
+    RETURN FALSE;
+  END IF;
+
+  -- pgcrypto crypt() natively supports $2a$, not $2b$/$2y$ from bcryptjs v3
+  v_norm_hash := regexp_replace(v_hash, '^\$2[by]\$', '$2a$');
+  RETURN COALESCE(crypt(p_pin, v_norm_hash) = v_norm_hash, FALSE);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION rpc_change_pin(
+  p_current_pin TEXT,
+  p_new_pin TEXT
+)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions, pg_temp
+AS $$
+DECLARE
+  v_hash TEXT;
+  v_norm_hash TEXT;
+BEGIN
+  IF p_new_pin IS NULL OR p_new_pin !~ '^\d{6}$' THEN
+    RAISE EXCEPTION 'New PIN must be exactly 6 digits.';
+  END IF;
+
+  SELECT pin_hash INTO v_hash
+  FROM business_settings
+  WHERE id = 'default'
+  FOR UPDATE;
+
+  IF NOT FOUND OR v_hash IS NULL OR v_hash = '' THEN
+    RETURN FALSE;
+  END IF;
+
+  v_norm_hash := regexp_replace(v_hash, '^\$2[by]\$', '$2a$');
+  IF COALESCE(crypt(p_current_pin, v_norm_hash) = v_norm_hash, FALSE) = FALSE THEN
+    RETURN FALSE;
+  END IF;
+
+  UPDATE business_settings
+  SET pin_hash = crypt(p_new_pin, gen_salt('bf', 10)),
+      updated_at = NOW()
+  WHERE id = 'default';
+
+  RETURN TRUE;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION rpc_verify_pin(TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION rpc_change_pin(TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+
+GRANT EXECUTE ON FUNCTION rpc_verify_pin(TEXT) TO service_role;
+GRANT EXECUTE ON FUNCTION rpc_change_pin(TEXT, TEXT) TO service_role;
+
 -- Safety sweep: lock down ALL existing public.rpc_* functions (including rpc_issue_invoice)
 DO $$
 DECLARE

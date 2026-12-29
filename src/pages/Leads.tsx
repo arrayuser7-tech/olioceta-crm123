@@ -909,7 +909,11 @@ export default function Leads() {
                               type="button"
                               onClick={async () => {
                                 try {
-                                  const blob = await api.fetchInvoicePdfBlob(inv.id, true);
+                                  const blob = await api.fetchInvoicePdfBlob(
+                                    inv,
+                                    { logoUrl: state.settings.logoUrl, industry: state.settings.industry },
+                                    true,
+                                  );
                                   const url = URL.createObjectURL(blob);
                                   const a = document.createElement('a');
                                   a.href = url;

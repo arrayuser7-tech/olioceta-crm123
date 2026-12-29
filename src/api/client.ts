@@ -4,6 +4,10 @@ import type {
   Invoice, InvoiceCustomerSnapshot, InvoiceIssuerSnapshot,
   InvoiceBillingType, InvoiceRecurringInterval, InvoiceDecision,
 } from '../types';
+import {
+  generateInvoicePdfBlob,
+  type InvoicePdfBrandingFallback,
+} from '../utils/invoicePdf';
 
 export interface ApiKeyItem {
   id: string;
@@ -282,21 +286,34 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ reason }),
     }),
-  fetchInvoicePdfBlob: async (id: string, download = false): Promise<Blob> => {
+  fetchInvoicePdfBlob: async (
+    invoice: Invoice,
+    fallback?: InvoicePdfBrandingFallback,
+    download = false,
+  ): Promise<Blob> => {
+    if (!invoice.pdfStoragePath) {
+      return generateInvoicePdfBlob(invoice, fallback);
+    }
+
     const token = getAuthToken();
     const headers = new Headers();
     if (token) headers.set('Authorization', `Bearer ${token}`);
     const q = download ? '?download=1' : '';
-    const res = await fetch(`${API_BASE}/invoices/${id}/pdf${q}`, { headers });
+    const res = await fetch(`${API_BASE}/invoices/${invoice.id}/pdf${q}`, { headers });
     if (!res.ok) {
-      let msg = `Failed to load PDF (${res.status})`;
+      let errorJson: Record<string, any> | undefined;
+      let msg = `Failed to load saved PDF (${res.status})`;
       try {
-        const json = await res.json();
-        msg = json?.message || json?.error || msg;
+        errorJson = await res.json();
+        msg = errorJson?.message || errorJson?.error || msg;
       } catch {
-        // ignore
+        // ignore JSON parse errors
       }
-      throw new ApiError(res.status, msg);
+      // Only generate in the browser when no saved PDF exists in storage.
+      if (res.status === 404 && errorJson?.code === 'PDF_NOT_STORED') {
+        return generateInvoicePdfBlob(invoice, fallback);
+      }
+      throw new ApiError(res.status, msg, errorJson);
     }
     return res.blob();
   },

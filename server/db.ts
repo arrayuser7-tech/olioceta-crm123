@@ -1,6 +1,5 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import crypto from 'crypto';
-import bcrypt from 'bcryptjs';
 import { config } from './config';
 import { isCloudflareRuntime } from './runtime';
 import {
@@ -41,6 +40,20 @@ export interface ApiKeyLogRecord {
 export interface PinLockoutDbRow {
   failedAttempts: number;
   lockedUntil: string | null;
+}
+
+export class PinServiceUnavailableError extends Error {
+  constructor(message = 'PIN verification service is unavailable.') {
+    super(message);
+    this.name = 'PinServiceUnavailableError';
+  }
+}
+
+function timingSafePinEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
 }
 
 export function hashKey(rawKey: string): string {
@@ -95,16 +108,16 @@ export function getSupabase(): SupabaseClient | null {
 
 // ─── Local In-Memory Store (Dev & Testing Fallback — Lazily Initialized) ───
 let devSeededApiKeys: ApiKeyRecord[] | null = null;
-let devPinHash: string | null = null;
+let devPin: string | null = null;
 
-function getDevPinHash(): string {
+function getDevPin(): string {
   if (isCloudflareRuntime() || config.nodeEnv === 'production') {
     return '';
   }
-  if (!devPinHash) {
-    devPinHash = bcrypt.hashSync('123456', 10);
+  if (devPin === null) {
+    devPin = '123456';
   }
-  return devPinHash;
+  return devPin;
 }
 
 function createDevSeedApiKeys(): ApiKeyRecord[] {
@@ -230,16 +243,12 @@ export const db = {
           timezone: data.timezone,
           currency: data.currency,
           pin: '', // Never return raw PIN
-          pinHash: data.pin_hash,
           businessHours: data.business_hours,
           appointmentDuration: data.appointment_duration,
           bufferTime: data.buffer_time,
           notifications: data.notifications,
         };
       }
-    }
-    if (!localStore.settings.pinHash && !isCloudflareRuntime() && config.nodeEnv !== 'production') {
-      localStore.settings.pinHash = getDevPinHash();
     }
     return localStore.settings;
   },
@@ -577,6 +586,60 @@ export const db = {
     if (!sb) return;
     const { error } = await sb.rpc('rpc_clear_pin_lockout', { p_ip: ip });
     if (error) throw error;
+  },
+
+  // ─── PIN Verification & Change (service_role pgcrypto RPCs) ───
+  async verifyPinDb(pin: string): Promise<boolean> {
+    const sb = getSupabase();
+    if (sb) {
+      let result: { data: unknown; error: any };
+      try {
+        result = await sb.rpc('rpc_verify_pin', { p_pin: pin });
+      } catch (err: any) {
+        throw new PinServiceUnavailableError(err?.message || 'PIN verification RPC failed.');
+      }
+      if (result.error || typeof result.data !== 'boolean') {
+        throw new PinServiceUnavailableError(result.error?.message || 'PIN verification RPC returned an invalid response.');
+      }
+      return result.data;
+    }
+
+    if (!isCloudflareRuntime() && config.nodeEnv !== 'production') {
+      const expected = getDevPin();
+      return expected.length > 0 && timingSafePinEqual(pin, expected);
+    }
+
+    throw new PinServiceUnavailableError('PIN verification service is not configured.');
+  },
+
+  async changePinDb(currentPin: string, newPin: string): Promise<boolean> {
+    const sb = getSupabase();
+    if (sb) {
+      let result: { data: unknown; error: any };
+      try {
+        result = await sb.rpc('rpc_change_pin', {
+          p_current_pin: currentPin,
+          p_new_pin: newPin,
+        });
+      } catch (err: any) {
+        throw new PinServiceUnavailableError(err?.message || 'PIN update RPC failed.');
+      }
+      if (result.error || typeof result.data !== 'boolean') {
+        throw new PinServiceUnavailableError(result.error?.message || 'PIN update RPC returned an invalid response.');
+      }
+      return result.data;
+    }
+
+    if (!isCloudflareRuntime() && config.nodeEnv !== 'production') {
+      const expected = getDevPin();
+      if (!expected || !timingSafePinEqual(currentPin, expected)) {
+        return false;
+      }
+      devPin = newPin;
+      return true;
+    }
+
+    throw new PinServiceUnavailableError('PIN update service is not configured.');
   },
 
   async getOutboxEvents(status?: OutboxStatus): Promise<OutboxEvent[]> {

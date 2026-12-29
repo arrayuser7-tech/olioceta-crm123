@@ -1,7 +1,6 @@
 import { Router } from 'express';
-import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import { db } from '../db';
+import { db, PinServiceUnavailableError } from '../db';
 import { config } from '../config';
 import { DEFAULT_BUSINESS_LOGO_URL } from '../../src/types';
 import {
@@ -91,13 +90,20 @@ router.post('/auth/login', async (req, res) => {
   }
 
   try {
-    const settings = await db.getSettings();
     let isMatch = false;
-
-    if (settings.pinHash) {
-      isMatch = await bcrypt.compare(pin, settings.pinHash);
-    } else if (settings.pin) {
-      isMatch = pin === settings.pin;
+    try {
+      isMatch = await db.verifyPinDb(pin);
+    } catch (err) {
+      if (err instanceof PinServiceUnavailableError) {
+        return res.status(503).json({
+          error: 'Login Temporarily Unavailable',
+          message: 'Security check failed. Please try again in a moment.',
+        });
+      }
+      return res.status(503).json({
+        error: 'Login Temporarily Unavailable',
+        message: 'Security check failed. Please try again in a moment.',
+      });
     }
 
     if (!isMatch) {
@@ -127,6 +133,7 @@ router.post('/auth/login', async (req, res) => {
 
     // Success
     await clearPinLockout(ip);
+    const settings = await db.getSettings();
     const token = jwt.sign(
       { role: 'admin', authenticated: true },
       config.jwtSecret,
@@ -140,7 +147,7 @@ router.post('/auth/login', async (req, res) => {
       logoUrl: settings.logoUrl ?? DEFAULT_BUSINESS_LOGO_URL,
     });
   } catch (err: any) {
-    if (err instanceof PinLockoutUnavailableError) {
+    if (err instanceof PinLockoutUnavailableError || err instanceof PinServiceUnavailableError) {
       return res.status(503).json({
         error: 'Login Temporarily Unavailable',
         message: 'Security check failed. Please try again in a moment.',
@@ -174,20 +181,20 @@ router.post('/auth/change-pin', requireSessionAuth, async (req, res) => {
   }
 
   try {
-    const settings = await db.getSettings();
-    const isMatch = settings.pinHash
-      ? await bcrypt.compare(currentPin, settings.pinHash)
-      : currentPin === settings.pin;
+    const updated = await db.changePinDb(currentPin, newPin);
 
-    if (!isMatch) {
+    if (!updated) {
       return res.status(400).json({ error: 'Incorrect PIN', message: 'Current PIN is incorrect.' });
     }
 
-    const newPinHash = await bcrypt.hash(newPin, 10);
-    await db.updateSettings({ pinHash: newPinHash });
-
     return res.json({ success: true, message: 'PIN updated successfully.' });
   } catch (err: any) {
+    if (err instanceof PinServiceUnavailableError) {
+      return res.status(503).json({
+        error: 'PIN Change Unavailable',
+        message: 'Security service unavailable. Please try again in a moment.',
+      });
+    }
     return res.status(500).json({ error: 'Failed to change PIN', message: err.message });
   }
 });

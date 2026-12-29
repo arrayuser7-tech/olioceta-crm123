@@ -6,12 +6,12 @@ import {
   type PDFImage,
   type PDFPage,
 } from 'pdf-lib';
-import type { Invoice } from '../../src/types';
+import type { Invoice } from '../types';
 import {
   formatDisplayDate,
   formatInvoiceMoney,
   formatRecurringLabel,
-} from '../../src/utils/invoiceUtils';
+} from './invoiceUtils';
 
 const PAGE_WIDTH = 612; // US Letter width (pt)
 const PAGE_HEIGHT = 792; // US Letter height (pt)
@@ -36,6 +36,16 @@ const LOGO_FETCH_TIMEOUT_MS = 3500;
 export interface InvoicePdfBrandingFallback {
   logoUrl?: string;
   industry?: string;
+}
+
+function decodeBase64ToBytes(base64: string): Uint8Array {
+  const cleaned = base64.replace(/\s+/g, '');
+  const binary = atob(cleaned);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
 }
 
 /**
@@ -131,12 +141,12 @@ async function tryEmbedBusinessLogo(
   const trimmed = logoUrl.trim();
   if (!trimmed) return null;
 
-  let bytes: Buffer | null = null;
+  let bytes: Uint8Array | null = null;
   try {
     if (trimmed.startsWith('data:image/')) {
       const match = /^data:image\/(png|jpe?g);base64,([A-Za-z0-9+/=\s]+)$/i.exec(trimmed);
       if (!match) return null;
-      bytes = Buffer.from(match[2], 'base64');
+      bytes = decodeBase64ToBytes(match[2]);
     } else if (/^https?:\/\//i.test(trimmed)) {
       const parsed = new URL(trimmed);
       if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
@@ -152,7 +162,7 @@ async function tryEmbedBusinessLogo(
         if (!res.ok) return null;
         const arr = await res.arrayBuffer();
         if (arr.byteLength === 0 || arr.byteLength > MAX_LOGO_BYTES) return null;
-        bytes = Buffer.from(arr);
+        bytes = new Uint8Array(arr);
       } finally {
         clearTimeout(timer);
       }
@@ -242,10 +252,10 @@ function formatSpacedUpper(text: string): string {
   return safeText(text).toUpperCase().split('').join(' ');
 }
 
-export async function generateInvoicePdfBuffer(
+export async function generateInvoicePdfBytes(
   invoice: Invoice,
   fallback?: InvoicePdfBrandingFallback,
-): Promise<Buffer> {
+): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
   const businessName = safeText(invoice.issuerSnapshot?.businessName || 'Olioceta').trim() || 'Olioceta';
   doc.setTitle(safeText(`Invoice ${invoice.invoiceNumber || 'Draft'}`));
@@ -683,6 +693,15 @@ export async function generateInvoicePdfBuffer(
     });
   }
 
-  const bytes = await doc.save();
-  return Buffer.from(bytes);
+  return doc.save();
+}
+
+export async function generateInvoicePdfBlob(
+  invoice: Invoice,
+  fallback?: InvoicePdfBrandingFallback,
+): Promise<Blob> {
+  const bytes = await generateInvoicePdfBytes(invoice, fallback);
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return new Blob([copy.buffer], { type: 'application/pdf' });
 }

@@ -152,7 +152,11 @@ export default function Invoices() {
   const handleDownloadPdf = async (inv: Invoice) => {
     setBusyId(inv.id);
     try {
-      const blob = await api.fetchInvoicePdfBlob(inv.id, true);
+      const blob = await api.fetchInvoicePdfBlob(
+        inv,
+        { logoUrl: state.settings.logoUrl, industry: state.settings.industry },
+        true,
+      );
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;

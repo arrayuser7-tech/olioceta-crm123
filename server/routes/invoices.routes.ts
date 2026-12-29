@@ -2,7 +2,6 @@ import { Router } from 'express';
 import crypto from 'crypto';
 import { db, getSupabase } from '../db';
 import { requireSessionAuth, type AuthenticatedRequest } from '../middleware/auth';
-import { generateInvoicePdfBuffer } from '../services/invoicePdf';
 import type {
   Invoice,
   InvoiceBillingType,
@@ -208,12 +207,6 @@ function validateBillingTerms(billingTypeRaw: any, intervalRaw: any): {
     };
   }
   return { billingType: 'recurring', recurringInterval: interval };
-}
-
-function sanitizeStoragePath(invoice: Invoice): string {
-  const year = (invoice.issueDate || '2026').slice(0, 4);
-  const safeNum = sanitizeFilename(invoice.invoiceNumber || invoice.id);
-  return `${year}/${safeNum}.pdf`;
 }
 
 // ─── GET /api/invoices ───
@@ -678,30 +671,8 @@ router.post('/:id/issue', requireSessionAuth, async (req: AuthenticatedRequest, 
     const settings = await db.getSettings();
     const body = req.body || {};
 
-    // Idempotent shortcut if already issued/paid/overdue (ensure PDF exists if previously failed upload)
+    // Idempotent shortcut if already issued/paid/overdue (PDFs are generated in the browser if none is saved)
     if (existing.status === 'issued' || existing.status === 'paid' || existing.status === 'overdue') {
-      if (getSupabase() && !existing.pdfStoragePath) {
-        try {
-          const pdfBuf = await generateInvoicePdfBuffer(existing, {
-            logoUrl: settings.logoUrl,
-            industry: settings.industry,
-          });
-          const storagePath = sanitizeStoragePath(existing);
-          const { error: upErr } = await getSupabase()!.storage
-            .from(STORAGE_BUCKET)
-            .upload(storagePath, pdfBuf, { contentType: 'application/pdf', upsert: true });
-          if (!upErr) {
-            await getSupabase()!
-              .from('invoices')
-              .update({ pdf_storage_path: storagePath })
-              .eq('id', id)
-              .is('pdf_storage_path', null);
-            existing.pdfStoragePath = storagePath;
-          }
-        } catch {
-          // Best-effort PDF backfill; invoice itself stays validly issued
-        }
-      }
       return res.json(existing);
     }
 
@@ -791,31 +762,6 @@ router.post('/:id/issue', requireSessionAuth, async (req: AuthenticatedRequest, 
       const fresh = await fetchInvoiceById(id);
       if (!fresh) throw new Error('Issued invoice could not be reloaded.');
       issuedInvoice = fresh;
-
-      // Generate PDF & upload to private Supabase Storage bucket
-      if (!issuedInvoice.pdfStoragePath) {
-        const pdfBuf = await generateInvoicePdfBuffer(issuedInvoice, {
-          logoUrl: settings.logoUrl,
-          industry: settings.industry,
-        });
-        const storagePath = sanitizeStoragePath(issuedInvoice);
-        const { error: upErr } = await getSupabase()!.storage
-          .from(STORAGE_BUCKET)
-          .upload(storagePath, pdfBuf, {
-            contentType: 'application/pdf',
-            upsert: true,
-          });
-        if (upErr) {
-          console.error('[Invoices] PDF upload failed:', upErr);
-        } else {
-          await getSupabase()!
-            .from('invoices')
-            .update({ pdf_storage_path: storagePath })
-            .eq('id', id)
-            .is('pdf_storage_path', null);
-          issuedInvoice.pdfStoragePath = storagePath;
-        }
-      }
     } else {
       // In-memory fallback for isolated tests
       const sameYearCount = memoryInvoices.filter(
@@ -1127,7 +1073,9 @@ router.post('/:id/replace', requireSessionAuth, async (req: AuthenticatedRequest
 });
 
 // ─── GET /api/invoices/:id/pdf ───
-// Authenticated PDF stream from private Supabase Storage bucket (or freshly generated for drafts/fallback).
+// Returns ONLY a previously saved PDF from Supabase Storage (no server-side pdf-lib).
+// Returns 404 (code: PDF_NOT_STORED) when no saved PDF exists so the browser generates it.
+// Any other storage load failure returns 502/503 without silently regenerating.
 router.get('/:id/pdf', requireSessionAuth, async (req: AuthenticatedRequest, res) => {
   const { id } = req.params;
   if (!UUID_RE.test(id)) {
@@ -1140,25 +1088,45 @@ router.get('/:id/pdf', requireSessionAuth, async (req: AuthenticatedRequest, res
       return res.status(404).json({ error: 'Not Found', message: 'Invoice not found.' });
     }
 
-    let pdfBuffer: Buffer | null = null;
-    if (getSupabase() && invoice.pdfStoragePath) {
-      const { data, error } = await getSupabase()!.storage
-        .from(STORAGE_BUCKET)
-        .download(invoice.pdfStoragePath);
-      if (!error && data) {
-        const arrayBuf = await data.arrayBuffer();
-        pdfBuffer = Buffer.from(arrayBuf);
-      }
-    }
-
-    if (!pdfBuffer) {
-      const settings = await db.getSettings();
-      pdfBuffer = await generateInvoicePdfBuffer(invoice, {
-        logoUrl: settings.logoUrl,
-        industry: settings.industry,
+    if (!invoice.pdfStoragePath) {
+      return res.status(404).json({
+        error: 'Not Found',
+        code: 'PDF_NOT_STORED',
+        message: 'No saved PDF exists for this invoice.',
       });
     }
 
+    const sb = getSupabase();
+    if (!sb) {
+      return res.status(503).json({
+        error: 'PDF Storage Unavailable',
+        code: 'PDF_LOAD_FAILED',
+        message: 'Unable to load the saved PDF right now.',
+      });
+    }
+
+    const { data, error } = await sb.storage
+      .from(STORAGE_BUCKET)
+      .download(invoice.pdfStoragePath);
+
+    if (error || !data) {
+      return res.status(502).json({
+        error: 'PDF Load Failed',
+        code: 'PDF_LOAD_FAILED',
+        message: 'Failed to load the saved PDF from storage.',
+      });
+    }
+
+    const arrayBuf = await data.arrayBuffer();
+    if (arrayBuf.byteLength === 0) {
+      return res.status(502).json({
+        error: 'PDF Load Failed',
+        code: 'PDF_LOAD_FAILED',
+        message: 'The saved PDF file is empty or corrupted.',
+      });
+    }
+
+    const pdfBuffer = Buffer.from(arrayBuf);
     const disposition = req.query.download === '1' ? 'attachment' : 'inline';
     const fileLabel = sanitizeFilename(invoice.invoiceNumber || `draft-${invoice.id.slice(0, 8)}`);
 
@@ -1168,7 +1136,11 @@ router.get('/:id/pdf', requireSessionAuth, async (req: AuthenticatedRequest, res
     res.setHeader('Cache-Control', 'private, no-store');
     return res.send(pdfBuffer);
   } catch (err: any) {
-    return res.status(500).json({ error: 'Failed to load invoice PDF', message: err.message });
+    return res.status(500).json({
+      error: 'Failed to load invoice PDF',
+      code: 'PDF_LOAD_FAILED',
+      message: err.message,
+    });
   }
 });
 

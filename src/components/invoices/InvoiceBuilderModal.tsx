@@ -414,7 +414,11 @@ export default function InvoiceBuilderModal({
 
   const handleDownloadPdf = async (inv: Invoice) => {
     try {
-      const blob = await api.fetchInvoicePdfBlob(inv.id, true);
+      const blob = await api.fetchInvoicePdfBlob(
+        inv,
+        { logoUrl: settings.logoUrl, industry: settings.industry },
+        true,
+      );
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
