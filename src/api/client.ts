@@ -1,6 +1,8 @@
 import type {
   Lead, Appointment, Deal, Call, Campaign, Automation,
   CostEntry, BusinessSettings, ActivityEvent, PipelineStage,
+  Invoice, InvoiceCustomerSnapshot, InvoiceIssuerSnapshot,
+  InvoiceBillingType, InvoiceRecurringInterval, InvoiceDecision,
 } from '../types';
 
 export interface ApiKeyItem {
@@ -205,6 +207,99 @@ export const api = {
     request<{ success: boolean; message: string }>(`/deals/${id}`, {
       method: 'DELETE',
     }),
+  setDealInvoiceDecision: (id: string, invoiceDecision: InvoiceDecision) =>
+    request<Deal>(`/deals/${id}/invoice-decision`, {
+      method: 'PATCH',
+      body: JSON.stringify({ invoiceDecision }),
+    }),
+
+  // Invoices
+  getInvoices: (params?: { status?: string; leadId?: string; dealId?: string; search?: string }) => {
+    const clean: Record<string, string> = {};
+    if (params?.status) clean.status = params.status;
+    if (params?.leadId) clean.leadId = params.leadId;
+    if (params?.dealId) clean.dealId = params.dealId;
+    if (params?.search) clean.search = params.search;
+    const query = Object.keys(clean).length > 0 ? '?' + new URLSearchParams(clean).toString() : '';
+    return request<Invoice[]>(`/invoices${query}`);
+  },
+  getInvoice: (id: string) => request<Invoice>(`/invoices/${id}`),
+  createInvoiceDraft: (payload: {
+    leadId?: string | null;
+    dealId?: string | null;
+    replacesInvoiceId?: string | null;
+    currency?: string;
+    taxRate?: number;
+    discountAmount?: number;
+    billingType?: InvoiceBillingType;
+    recurringInterval?: InvoiceRecurringInterval | null;
+    issueDate?: string;
+    dueDate?: string;
+    paymentTerms?: string | null;
+    customerSnapshot?: Partial<InvoiceCustomerSnapshot>;
+    issuerSnapshot?: Partial<InvoiceIssuerSnapshot>;
+    notes?: string | null;
+    items?: Array<{ description: string; quantity: number; unitPrice: number }>;
+  }) =>
+    request<Invoice>('/invoices/draft', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateInvoiceDraft: (id: string, payload: Record<string, any>) =>
+    request<Invoice>(`/invoices/${id}/draft`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteInvoiceDraft: (id: string) =>
+    request<{ success: boolean; message: string }>(`/invoices/${id}/draft`, {
+      method: 'DELETE',
+    }),
+  issueInvoice: (
+    id: string,
+    payload: {
+      confirmDates: true;
+      issueDate: string;
+      dueDate: string;
+      idempotencyKey: string;
+    },
+  ) =>
+    request<Invoice>(`/invoices/${id}/issue`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  markInvoicePaid: (id: string) =>
+    request<Invoice>(`/invoices/${id}/mark-paid`, {
+      method: 'POST',
+      body: JSON.stringify({ confirmPermanent: true }),
+    }),
+  cancelInvoice: (id: string, reason?: string) =>
+    request<Invoice>(`/invoices/${id}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+  replaceInvoice: (id: string, reason?: string) =>
+    request<Invoice>(`/invoices/${id}/replace`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+  fetchInvoicePdfBlob: async (id: string, download = false): Promise<Blob> => {
+    const token = getAuthToken();
+    const headers = new Headers();
+    if (token) headers.set('Authorization', `Bearer ${token}`);
+    const q = download ? '?download=1' : '';
+    const res = await fetch(`${API_BASE}/invoices/${id}/pdf${q}`, { headers });
+    if (!res.ok) {
+      let msg = `Failed to load PDF (${res.status})`;
+      try {
+        const json = await res.json();
+        msg = json?.message || json?.error || msg;
+      } catch {
+        // ignore
+      }
+      throw new ApiError(res.status, msg);
+    }
+    return res.blob();
+  },
 
   // Calls
   getCalls: (params?: Record<string, string>) => {

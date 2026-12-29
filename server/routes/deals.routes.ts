@@ -290,6 +290,27 @@ router.patch('/deals/:id', requireAnyAuth(['deals:write']), async (req: Authenti
   }
 });
 
+// Record invoice decision for a won deal (pending | generated | ignored)
+router.patch('/deals/:id/invoice-decision', requireAnyAuth(['deals:write']), async (req: AuthenticatedRequest, res) => {
+  const { id } = req.params;
+  const decision = String(req.body?.invoiceDecision || '').trim();
+  if (!['pending', 'generated', 'ignored'].includes(decision)) {
+    return res.status(400).json({
+      error: 'Validation Error',
+      message: 'invoiceDecision must be one of: pending, generated, ignored.',
+    });
+  }
+  try {
+    const updated = await db.setDealInvoiceDecision(id, decision as any);
+    if (!updated) {
+      return res.status(404).json({ error: 'Not Found', message: `Deal ${id} not found.` });
+    }
+    return res.json(updated);
+  } catch (err: any) {
+    return res.status(500).json({ error: 'Failed to update invoice decision', message: err.message });
+  }
+});
+
 // Soft Delete Deal / Job
 router.delete('/deals/:id', requireAnyAuth(['deals:write']), async (req: AuthenticatedRequest, res) => {
   const { id } = req.params;

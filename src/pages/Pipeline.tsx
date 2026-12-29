@@ -25,10 +25,12 @@ import {
   doesDealBelongToLead,
 } from '@/utils/entityMatching';
 import {
+  getEffectiveAppointmentStatus,
   getLeadAppointmentSummary,
   isAppointmentRescheduled,
   type LeadMeetingState,
 } from '@/utils/appointmentLifecycle';
+import { useReactiveNow } from '@/utils/dateFilters';
 
 // ─── Stage definitions ───
 const STAGES: { key: PipelineStage; label: string; borderColor: string; pillColor: string }[] = [
@@ -99,6 +101,12 @@ function getMeetingPillInfo(
       className: 'bg-[#FAEEEE] text-[#C44D4D] border border-[#C44D4D]/30',
     };
   }
+  if (meetingState === 'in_progress' && stageKey === 'meeting_booked') {
+    return {
+      label: 'In Progress',
+      className: 'bg-[#FBF4E8] text-[#B7791F] border border-[#B7791F]/30',
+    };
+  }
   if (meetingState === 'completed' && stageKey === 'meeting_booked') {
     return {
       label: 'Completed',
@@ -119,6 +127,9 @@ function getCardNextActionText(
   meetingState?: LeadMeetingState,
   primaryAppointment?: Appointment | null,
 ): string | undefined {
+  if (meetingState === 'in_progress' && primaryAppointment) {
+    return `In Progress: ${primaryAppointment.date} ${primaryAppointment.time}`;
+  }
   if (meetingState === 'rescheduled' && primaryAppointment) {
     return `Rescheduled: ${primaryAppointment.date} ${primaryAppointment.time}`;
   }
@@ -192,6 +203,8 @@ function LeadCardContent({
                 className={`text-[10px] font-medium truncate max-w-[140px] ${
                   meetingState === 'cancelled' || meetingState === 'no_show'
                     ? 'text-[#C44D4D]'
+                    : meetingState === 'in_progress'
+                    ? 'text-[#B7791F]'
                     : meetingState === 'rescheduled'
                     ? 'text-[#2C6291]'
                     : 'text-[#087F5B]'
@@ -320,6 +333,8 @@ function StageColumn({
 // ─── Main Pipeline Component ───
 export default function Pipeline() {
   const { state, dispatch } = useCRM();
+  const liveNow = useReactiveNow('minute');
+  const nowMs = liveNow.getTime();
   const [activeDndId, setActiveDndId] = useState<string | null>(null);
   const [mobileStage, setMobileStage] = useState<PipelineStage>('leads');
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'info' } | null>(null);
@@ -475,14 +490,14 @@ export default function Pipeline() {
   const meetingSummaries = useMemo(() => {
     const map: Record<string, { state: LeadMeetingState; primaryAppointment: Appointment | null }> = {};
     for (const lead of state.leads) {
-      const summary = getLeadAppointmentSummary(lead, state.appointments, state.activities);
+      const summary = getLeadAppointmentSummary(lead, state.appointments, state.activities, nowMs);
       map[lead.id] = {
         state: summary.state,
         primaryAppointment: summary.primaryAppointment,
       };
     }
     return map;
-  }, [state.leads, state.appointments, state.activities]);
+  }, [state.leads, state.appointments, state.activities, nowMs]);
 
   // Group leads into each column where they appear, cross-verified against live Meetings data
   const leadsByStage: Record<PipelineStage, Lead[]> = useMemo(() => {
@@ -500,7 +515,10 @@ export default function Pipeline() {
       const history = lead.stageHistory || [lead.pipelineStage];
       const meetingState = meetingSummaries[lead.id]?.state || 'none';
       const hasLiveActiveOrCompletedMeeting =
-        meetingState === 'booked' || meetingState === 'rescheduled' || meetingState === 'completed';
+        meetingState === 'booked' ||
+        meetingState === 'in_progress' ||
+        meetingState === 'rescheduled' ||
+        meetingState === 'completed';
       const onlyCancelledOrNoShow =
         meetingState === 'cancelled' || meetingState === 'no_show';
 
@@ -931,20 +949,23 @@ export default function Pipeline() {
                     .filter(a => !a.isDeleted && doesAppointmentBelongToLead(a, activeSelectedLead))
                     .slice(0, 3)
                     .map(apt => {
-                      const resched = isAppointmentRescheduled(apt, state.activities);
+                      const effectiveStatus = getEffectiveAppointmentStatus(apt, nowMs);
+                      const resched = isAppointmentRescheduled(apt, state.activities, nowMs);
                       return (
                         <div key={apt.id} className="flex items-center justify-between gap-2 text-[11px] bg-[#F5F6F4] px-2.5 py-1.5 rounded-lg border border-[#E8ECE8]">
                           <span className="truncate font-medium">
                             {apt.type} · {apt.date} {apt.time}
                           </span>
-                          <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0 ${
-                            apt.status === 'cancelled' || apt.status === 'no_show'
+                          <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0 capitalize ${
+                            effectiveStatus === 'cancelled' || effectiveStatus === 'no_show'
                               ? 'bg-[#FAEEEE] text-[#C44D4D]'
+                              : effectiveStatus === 'in_progress'
+                              ? 'bg-[#FBF4E8] text-[#B7791F]'
                               : resched
                               ? 'bg-[#EEF3F8] text-[#2C6291]'
                               : 'bg-[#EAF5EF] text-[#075C46]'
                           }`}>
-                            {resched ? 'Rescheduled' : apt.status.replace('_', ' ')}
+                            {resched ? 'Rescheduled' : effectiveStatus.replace(/_/g, ' ')}
                           </span>
                         </div>
                       );

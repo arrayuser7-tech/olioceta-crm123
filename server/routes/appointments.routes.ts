@@ -5,7 +5,10 @@ import { buildOutboxEvent, outboxDispatcher } from '../services/outbox.service';
 import type { Appointment, ActivityEvent, AppointmentStatus, Lead } from '../../src/types';
 import { resolveLeadStatus } from '../../src/utils/leadStatus';
 import { findMatchingLead, phonesMatch, doesAppointmentBelongToLead } from '../../src/utils/entityMatching';
-import { computeNextLeadPipelineState } from '../../src/utils/appointmentLifecycle';
+import {
+  computeNextLeadPipelineState,
+  getEffectiveAppointmentStatus,
+} from '../../src/utils/appointmentLifecycle';
 
 const router = Router();
 
@@ -16,7 +19,7 @@ const ALLOWED_APPT_FIELDS = [
   'notes', 'outcome', 'dealId', 'reminders',
 ];
 
-const VALID_APPOINTMENT_STATUSES = new Set<string>(['upcoming', 'completed', 'cancelled', 'no_show']);
+const VALID_APPOINTMENT_STATUSES = new Set<string>(['upcoming', 'in_progress', 'completed', 'cancelled', 'no_show']);
 
 function isValidIsoDateStr(value: unknown): value is string {
   if (typeof value !== 'string') return false;
@@ -76,7 +79,11 @@ function buildAppointmentActivity(
 router.get('/appointments', requireAnyAuth(['appointments:read', 'appointments:write']), async (req, res) => {
   try {
     const includeDeleted = req.query.includeDeleted === 'true';
-    let appointments = await db.getAppointments(includeDeleted);
+    const nowMs = Date.now();
+    let appointments = (await db.getAppointments(includeDeleted)).map(a => ({
+      ...a,
+      status: getEffectiveAppointmentStatus(a, nowMs),
+    }));
     const { status, date } = req.query;
 
     if (status && typeof status === 'string' && status !== 'all') {
@@ -107,7 +114,7 @@ router.post('/appointments', requireAnyAuth(['appointments:write']), async (req:
   if (body.status !== undefined && !VALID_APPOINTMENT_STATUSES.has(String(body.status))) {
     return res.status(400).json({
       error: 'Validation Error',
-      message: 'status must be one of: upcoming, completed, cancelled, no_show.',
+      message: 'status must be one of: upcoming, in_progress, completed, cancelled, no_show.',
     });
   }
   if (body.duration !== undefined && (!Number.isFinite(Number(body.duration)) || Number(body.duration) <= 0)) {
@@ -115,11 +122,16 @@ router.post('/appointments', requireAnyAuth(['appointments:write']), async (req:
   }
 
   try {
-    const now = new Date().toISOString();
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
     const phone = (body.customerPhone || body.phone || '').trim();
     const email = (body.customerEmail || body.email || '').trim();
     const name = body.customerName.trim();
-    const desiredAptStatus = (body.status || 'upcoming') as AppointmentStatus;
+    const rawDesiredStatus = (body.status || 'upcoming') as AppointmentStatus;
+    const desiredAptStatus = getEffectiveAppointmentStatus(
+      { date: String(body.date).trim(), time: String(body.time).trim(), status: rawDesiredStatus },
+      nowMs,
+    );
 
     // If caller passed an existing non-deleted appointment ID (e.g. API retry / upsert), apply update semantics
     if (typeof body.id === 'string' && body.id.trim()) {
@@ -128,13 +140,21 @@ router.post('/appointments', requireAnyAuth(['appointments:write']), async (req:
       if (existingApt) {
         const nextDate = String(body.date).trim();
         const nextTime = String(body.time).trim();
+        const existingEffectiveStatus = getEffectiveAppointmentStatus(existingApt, nowMs);
         const dateChanged = existingApt.date !== nextDate;
         const timeChanged = existingApt.time !== nextTime;
-        const isCancelled = desiredAptStatus === 'cancelled' && existingApt.status !== 'cancelled';
-        const isCompleted = desiredAptStatus === 'completed' && existingApt.status !== 'completed';
-        const isNoShow = desiredAptStatus === 'no_show' && existingApt.status !== 'no_show';
-        const isReactivated = (existingApt.status === 'cancelled' || existingApt.status === 'no_show') && desiredAptStatus === 'upcoming';
-        const isRescheduled = desiredAptStatus === 'upcoming' && !isCancelled && !isCompleted && !isNoShow && (dateChanged || timeChanged || isReactivated);
+        const isCancelled = desiredAptStatus === 'cancelled' && existingEffectiveStatus !== 'cancelled';
+        const isCompleted = desiredAptStatus === 'completed' && existingEffectiveStatus !== 'completed';
+        const isNoShow = desiredAptStatus === 'no_show' && existingEffectiveStatus !== 'no_show';
+        const isReactivated =
+          (existingEffectiveStatus === 'cancelled' || existingEffectiveStatus === 'no_show') &&
+          (desiredAptStatus === 'upcoming' || desiredAptStatus === 'in_progress');
+        const isRescheduled =
+          (desiredAptStatus === 'upcoming' || desiredAptStatus === 'in_progress') &&
+          !isCancelled &&
+          !isCompleted &&
+          !isNoShow &&
+          (dateChanged || timeChanged || isReactivated);
 
         let nextNotes = body.notes !== undefined ? String(body.notes) : existingApt.notes;
         if (isRescheduled && !nextNotes.includes(`[Rescheduled`)) {
@@ -173,7 +193,21 @@ router.post('/appointments', requireAnyAuth(['appointments:write']), async (req:
           metadata: { isCancelled, isRescheduled, upsertViaPost: true },
         }) : undefined;
 
-        const saved = await db.saveAppointmentWithOutbox(updatedApt, outboxEvent);
+        let saved = await db.saveAppointmentWithOutbox(updatedApt, outboxEvent);
+        if (isCompleted) {
+          const { deal: linkedDeal, created } = await db.ensurePendingDealForCompletedAppointment(saved);
+          saved = { ...saved, dealId: linkedDeal.id };
+          if (created && saved.leadId) {
+            await db.insertActivity({
+              id: `act-${Date.now()}-deal`,
+              leadId: saved.leadId,
+              type: 'deal',
+              description: `Pending deal created from completed appointment: ${saved.type} (${saved.date})`,
+              date: now,
+              metadata: { dealId: linkedDeal.id, appointmentId: saved.id },
+            });
+          }
+        }
         const [allLeads, allApts, allDeals, allActivities] = await Promise.all([
           db.getLeads(true),
           db.getAppointments(false),
@@ -248,7 +282,10 @@ router.post('/appointments', requireAnyAuth(['appointments:write']), async (req:
       } else {
         // Auto-create a new lead
         const autoSource = req.isManualOwnerAction ? 'manual' : 'api';
-        const isActiveBooking = desiredAptStatus === 'upcoming' || desiredAptStatus === 'completed';
+        const isActiveBooking =
+          desiredAptStatus === 'upcoming' ||
+          desiredAptStatus === 'in_progress' ||
+          desiredAptStatus === 'completed';
         const newLead: Lead = {
           id: `lead-${Date.now()}`,
           name,
@@ -311,7 +348,21 @@ router.post('/appointments', requireAnyAuth(['appointments:write']), async (req:
       metadata: { createdBy: req.user?.role || 'owner' },
     }) : undefined;
 
-    const saved = await db.saveAppointmentWithOutbox(newAppointment, outboxEvent);
+    let saved = await db.saveAppointmentWithOutbox(newAppointment, outboxEvent);
+    if (saved.status === 'completed') {
+      const { deal: linkedDeal, created } = await db.ensurePendingDealForCompletedAppointment(saved);
+      saved = { ...saved, dealId: linkedDeal.id };
+      if (created && saved.leadId) {
+        await db.insertActivity({
+          id: `act-${Date.now()}-deal`,
+          leadId: saved.leadId,
+          type: 'deal',
+          description: `Pending deal created from completed appointment: ${saved.type} (${saved.date})`,
+          date: now,
+          metadata: { dealId: linkedDeal.id, appointmentId: saved.id },
+        });
+      }
+    }
 
     const [allLeads, allApts, allDeals, allActivities] = await Promise.all([
       db.getLeads(true),
@@ -364,7 +415,7 @@ router.patch('/appointments/:id', requireAnyAuth(['appointments:write']), async 
   if (req.body.status !== undefined && !VALID_APPOINTMENT_STATUSES.has(String(req.body.status))) {
     return res.status(400).json({
       error: 'Validation Error',
-      message: 'status must be one of: upcoming, completed, cancelled, no_show.',
+      message: 'status must be one of: upcoming, in_progress, completed, cancelled, no_show.',
     });
   }
   if (req.body.date !== undefined && !isValidIsoDateStr(req.body.date)) {
@@ -438,29 +489,50 @@ router.patch('/appointments/:id', requireAnyAuth(['appointments:write']), async 
       }
     }
 
-    // If appointment was cancelled/no_show and API caller updated date or time without explicitly passing status,
-    // treat that as a reschedule back to 'upcoming'.
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
+    const existingEffectiveStatus = getEffectiveAppointmentStatus(existing, nowMs);
+    const nextDate = patch.date ?? existing.date;
+    const nextTime = patch.time ?? existing.time;
+    const dateChanged = nextDate !== existing.date;
+    const timeChanged = nextTime !== existing.time;
+
+    // If appointment was cancelled/no_show/in_progress and API caller updated date or time without explicitly passing status,
+    // treat that as a reschedule and resolve time-effective status ('upcoming' for future, 'in_progress' if still past).
     if (
       req.body.status === undefined &&
-      (existing.status === 'cancelled' || existing.status === 'no_show') &&
-      ((patch.date !== undefined && patch.date !== existing.date) ||
-        (patch.time !== undefined && patch.time !== existing.time))
+      (existingEffectiveStatus === 'cancelled' ||
+        existingEffectiveStatus === 'no_show' ||
+        existingEffectiveStatus === 'in_progress') &&
+      (dateChanged || timeChanged)
     ) {
-      patch.status = 'upcoming';
+      patch.status = getEffectiveAppointmentStatus(
+        { date: nextDate, time: nextTime, status: 'upcoming' },
+        nowMs,
+      );
       if (!changedFields.includes('status')) changedFields.push('status');
+    } else if (patch.status === 'upcoming' || patch.status === 'in_progress') {
+      patch.status = getEffectiveAppointmentStatus(
+        { date: nextDate, time: nextTime, status: patch.status },
+        nowMs,
+      );
     }
 
-    const now = new Date().toISOString();
-    const candidateStatus = (patch.status ?? existing.status) as AppointmentStatus;
-    const dateChanged = (patch.date ?? existing.date) !== existing.date;
-    const timeChanged = (patch.time ?? existing.time) !== existing.time;
+    const rawCandidateStatus = (patch.status ?? existing.status) as AppointmentStatus;
+    const candidateStatus = getEffectiveAppointmentStatus(
+      { date: nextDate, time: nextTime, status: rawCandidateStatus },
+      nowMs,
+    );
+    patch.status = candidateStatus;
 
-    const isCancelled = candidateStatus === 'cancelled' && existing.status !== 'cancelled';
-    const isCompleted = candidateStatus === 'completed' && existing.status !== 'completed';
-    const isNoShow = candidateStatus === 'no_show' && existing.status !== 'no_show';
-    const isReactivated = (existing.status === 'cancelled' || existing.status === 'no_show') && candidateStatus === 'upcoming';
+    const isCancelled = candidateStatus === 'cancelled' && existingEffectiveStatus !== 'cancelled';
+    const isCompleted = candidateStatus === 'completed' && existingEffectiveStatus !== 'completed';
+    const isNoShow = candidateStatus === 'no_show' && existingEffectiveStatus !== 'no_show';
+    const isReactivated =
+      (existingEffectiveStatus === 'cancelled' || existingEffectiveStatus === 'no_show') &&
+      (candidateStatus === 'upcoming' || candidateStatus === 'in_progress');
     const isRescheduled =
-      candidateStatus === 'upcoming' &&
+      (candidateStatus === 'upcoming' || candidateStatus === 'in_progress') &&
       !isCancelled &&
       !isCompleted &&
       !isNoShow &&
@@ -506,7 +578,21 @@ router.patch('/appointments/:id', requireAnyAuth(['appointments:write']), async 
       },
     }) : undefined;
 
-    const saved = await db.saveAppointmentWithOutbox(updatedAppointment, outboxEvent);
+    let saved = await db.saveAppointmentWithOutbox(updatedAppointment, outboxEvent);
+    if (isCompleted) {
+      const { deal: linkedDeal, created } = await db.ensurePendingDealForCompletedAppointment(saved);
+      saved = { ...saved, dealId: linkedDeal.id };
+      if (created && saved.leadId) {
+        await db.insertActivity({
+          id: `act-${Date.now()}-deal`,
+          leadId: saved.leadId,
+          type: 'deal',
+          description: `Pending deal created from completed appointment: ${saved.type} (${saved.date})`,
+          date: now,
+          metadata: { dealId: linkedDeal.id, appointmentId: saved.id },
+        });
+      }
+    }
 
     const [allLeads, allApts, allDeals, allActivities] = await Promise.all([
       db.getLeads(true),

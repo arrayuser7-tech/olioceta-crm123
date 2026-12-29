@@ -31,6 +31,7 @@ import {
   type PeakPeriod,
 } from '@/utils/crmChartSeries';
 import {
+  buildEffectiveRevenueDeals,
   getTotalWonRevenue,
   getPendingPipelineValue,
   getRevenueChartData,
@@ -106,23 +107,28 @@ export default function Analytics() {
 
   const now = useReactiveNow();
 
-  // Period-driven dataset calculations
+  // Period-driven dataset calculations (includes paid invoices without double-counting linked won deals)
+  const effectiveRevenueDeals = useMemo(
+    () => buildEffectiveRevenueDeals(state.deals, state.invoices),
+    [state.deals, state.invoices],
+  );
   const activeDateRange = useMemo(() => getDateRange(timePeriod, now), [timePeriod, now]);
-  const revenueData = useMemo(() => getRevenueChartData(state.deals, timePeriod, now), [state.deals, timePeriod, now]);
+  const revenueData = useMemo(() => getRevenueChartData(effectiveRevenueDeals, timePeriod, now), [effectiveRevenueDeals, timePeriod, now]);
   const costsData = useMemo(() => getFilteredCostsData(timePeriod, state.costs, now), [timePeriod, state.costs, now]);
   const revenuePeak = useMemo(
-    () => buildRevenuePeakSeries(state.deals, revPeakPeriod, now, timePeriod),
-    [state.deals, revPeakPeriod, now, timePeriod],
+    () => buildRevenuePeakSeries(effectiveRevenueDeals, revPeakPeriod, now, timePeriod),
+    [effectiveRevenueDeals, revPeakPeriod, now, timePeriod],
   );
 
   // Dynamic metrics based on timePeriod and reactive clock
   const periodLeads = useMemo(() => filterLeadsByPeriod(state.leads, timePeriod, now), [state.leads, timePeriod, now]);
   const periodAppointments = useMemo(() => filterAppointmentsByPeriod(state.appointments, timePeriod, now), [state.appointments, timePeriod, now]);
   const periodDeals = useMemo(() => filterDealsByPeriod(state.deals, timePeriod, now), [state.deals, timePeriod, now]);
+  const periodRevenueDeals = useMemo(() => filterDealsByPeriod(effectiveRevenueDeals, timePeriod, now), [effectiveRevenueDeals, timePeriod, now]);
   const periodCosts = useMemo(() => filterCostsByPeriod(state.costs, timePeriod, now), [state.costs, timePeriod, now]);
 
   // Canonical Revenue aggregates strictly for active period
-  const totalRevenue = useMemo(() => getTotalWonRevenue(periodDeals), [periodDeals]);
+  const totalRevenue = useMemo(() => getTotalWonRevenue(periodRevenueDeals), [periodRevenueDeals]);
   const pendingPipeline = useMemo(() => getPendingPipelineValue(periodDeals), [periodDeals]);
   const totalExpenses = useMemo(() => periodCosts.reduce((sum, c) => sum + (Number(c.amount) || 0), 0), [periodCosts]);
 

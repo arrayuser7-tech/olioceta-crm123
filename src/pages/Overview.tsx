@@ -18,6 +18,7 @@ import { AnimatedNumber, staggerStyle, rowStaggerStyle } from '@/components/Anim
 import type { Lead, Appointment, LeadTemperature, AppointmentStatus } from '@/types';
 import { useCRM } from '@/context/CRMContext';
 import {
+  buildEffectiveRevenueDeals,
   getTotalWonRevenue, getWonDeals, getPendingPipelineValue,
   getConversionRate,
 } from '@/utils/crmCalculations';
@@ -33,6 +34,7 @@ import {
   filterAppointmentsByPeriod,
   filterDealsByPeriod,
   filterCostsByPeriod,
+  filterPaidInvoicesByPeriod,
   getFilteredCostsData,
 } from '@/utils/dateFilters';
 import {
@@ -41,6 +43,10 @@ import {
   doesConversationBelongToLead,
   doesDealBelongToLead,
 } from '@/utils/entityMatching';
+import {
+  getAppointmentScheduledTimestamp,
+  getEffectiveAppointmentStatus,
+} from '@/utils/appointmentLifecycle';
 import { playSound } from '@/services/audio/AudioManager';
 
 // Refined charts palette
@@ -243,7 +249,20 @@ export default function Overview() {
   const periodCosts = useMemo(() => filterCostsByPeriod(state.costs, dateRange, now), [state.costs, dateRange, now]);
 
   // Canonical calculations derived from period-filtered state
-  const totalWonRevenue = useMemo(() => getTotalWonRevenue(periodDeals), [periodDeals]);
+  // Paid invoices contribute to Total Revenue without double-counting linked won deals.
+  const effectiveRevenueDeals = useMemo(
+    () => buildEffectiveRevenueDeals(state.deals, state.invoices),
+    [state.deals, state.invoices],
+  );
+  const periodRevenueDeals = useMemo(
+    () => filterDealsByPeriod(effectiveRevenueDeals, dateRange, now),
+    [effectiveRevenueDeals, dateRange, now],
+  );
+  const periodPaidInvoicesCount = useMemo(
+    () => filterPaidInvoicesByPeriod(state.invoices, dateRange, now).length,
+    [state.invoices, dateRange, now],
+  );
+  const totalWonRevenue = useMemo(() => getTotalWonRevenue(periodRevenueDeals), [periodRevenueDeals]);
   const wonDeals = useMemo(() => getWonDeals(periodDeals), [periodDeals]);
   const pendingDealsCount = useMemo(() => periodDeals.filter(d => d.status === 'pending').length, [periodDeals]);
   const pendingPipeline = useMemo(() => getPendingPipelineValue(periodDeals), [periodDeals]);
@@ -253,8 +272,8 @@ export default function Overview() {
   const costsData = useMemo(() => getFilteredCostsData(dateRange, state.costs, now), [dateRange, state.costs, now]);
 
   const revenuePeak = useMemo(
-    () => buildRevenuePeakSeries(state.deals, revPeakPeriod, now, dateRange),
-    [state.deals, revPeakPeriod, now, dateRange],
+    () => buildRevenuePeakSeries(effectiveRevenueDeals, revPeakPeriod, now, dateRange),
+    [effectiveRevenueDeals, revPeakPeriod, now, dateRange],
   );
 
   // Compute live acquisition sources strictly from period-filtered leads
@@ -345,37 +364,15 @@ export default function Overview() {
     const nowMs = liveTimeNow.getTime();
     const threeDaysAheadMs = nowMs + 3 * 24 * 60 * 60 * 1000;
 
-    const getAppointmentTimestamp = (dateStr?: string, timeStr?: string): number | null => {
-      const baseDate = parseLocalDate(dateStr);
-      if (!baseDate) return null;
-
-      const timeMatch = /(\d{1,2}):(\d{2})(?:\s*(AM|PM))?/i.exec((timeStr || '').trim());
-      if (timeMatch) {
-        let hours = Number(timeMatch[1]);
-        const minutes = Number(timeMatch[2]);
-        const meridiem = timeMatch[3]?.toUpperCase();
-        if (meridiem === 'PM' && hours < 12) hours += 12;
-        if (meridiem === 'AM' && hours === 12) hours = 0;
-
-        return new Date(
-          baseDate.getFullYear(),
-          baseDate.getMonth(),
-          baseDate.getDate(),
-          hours,
-          minutes,
-          0,
-          0,
-        ).getTime();
-      }
-
-      return baseDate.getTime();
-    };
-
     return state.appointments
-      .map(a => ({ appointment: a, ts: getAppointmentTimestamp(a.date, a.time) }))
-      .filter(({ appointment, ts }) => {
-        if (appointment.status !== 'upcoming' || ts === null) return false;
-        return ts >= nowMs && ts <= threeDaysAheadMs;
+      .map(a => ({
+        appointment: a,
+        ts: getAppointmentScheduledTimestamp(a.date, a.time),
+        effectiveStatus: getEffectiveAppointmentStatus(a, nowMs),
+      }))
+      .filter(({ effectiveStatus, ts }) => {
+        if (effectiveStatus !== 'upcoming' || ts === null) return false;
+        return ts > nowMs && ts <= threeDaysAheadMs;
       })
       .sort((a, b) => (a.ts ?? 0) - (b.ts ?? 0))
       .map(({ appointment }) => appointment);
@@ -476,7 +473,10 @@ export default function Overview() {
               <ArrowUpRight size={13} className="text-[#9AA19B] group-hover:text-[#087F5B] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
             </span>
             <span className="text-[11px] font-medium text-[#075C46] bg-[#EAF5EF] px-2 py-0.5 rounded border border-[#087F5B]/20 group-hover:bg-[#087F5B] group-hover:text-white transition-colors">
-              {wonDeals.length} Won Deal{wonDeals.length === 1 ? '' : 's'} →
+              {wonDeals.length} Won Deal{wonDeals.length === 1 ? '' : 's'}
+              {periodPaidInvoicesCount > 0
+                ? ` · ${periodPaidInvoicesCount} Paid Inv.`
+                : ''} →
             </span>
           </div>
 
@@ -490,7 +490,7 @@ export default function Overview() {
           </div>
 
           <p className="text-xs text-[#737B75] mt-2 leading-relaxed">
-            Closed-won signed contract value generated through active sales pipeline. Click to inspect won deals.
+            Closed-won contracts and paid invoices (without double-counting linked deals). Click to inspect won deals.
           </p>
         </div>
 
@@ -694,7 +694,7 @@ export default function Overview() {
           valueSuffix=""
           decimals={0}
           title="Revenue Trajectory"
-          subtitle="Closed-won contract value achieved across CRM periods"
+          subtitle="Closed-won contracts and paid invoices across CRM periods"
           caption={revenuePeak.caption}
           updatedText={revenuePeak.updatedText}
           trend={revenuePeak.trend}
@@ -1452,7 +1452,9 @@ export default function Overview() {
                     Assigned Specialist: <span className="font-medium text-[#171C19]">{activeAppointment.assignedTo || 'Practice Staff'}</span>
                   </p>
                 </div>
-                <StatusBadge status={activeAppointment.status} />
+                <StatusBadge
+                  status={getEffectiveAppointmentStatus(activeAppointment, liveTimeNow.getTime())}
+                />
               </div>
             </div>
 
@@ -1526,46 +1528,59 @@ export default function Overview() {
               <span className="text-[10px] font-semibold uppercase tracking-wider text-[#737B75] block mb-2">
                 Update Appointment Status
               </span>
-              <div className="flex flex-wrap items-center gap-2">
-                {activeAppointment.status !== 'completed' && (
-                  <button
-                    type="button"
-                    onClick={() => handleUpdateAppointmentStatus(activeAppointment, 'completed')}
-                    className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[#087F5B] text-white hover:bg-[#075C46] transition-colors cursor-pointer flex items-center gap-1"
-                  >
-                    <Check size={13} />
-                    <span>Mark Completed</span>
-                  </button>
-                )}
-                {activeAppointment.status !== 'no_show' && (
-                  <button
-                    type="button"
-                    onClick={() => handleUpdateAppointmentStatus(activeAppointment, 'no_show')}
-                    className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white text-[#B7791F] border border-[#B7791F]/30 hover:bg-[#FBF4E8] transition-colors cursor-pointer"
-                  >
-                    Mark No-Show
-                  </button>
-                )}
-                {activeAppointment.status !== 'cancelled' && (
-                  <button
-                    type="button"
-                    onClick={() => handleUpdateAppointmentStatus(activeAppointment, 'cancelled')}
-                    className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white text-[#C44D4D] border border-[#C44D4D]/30 hover:bg-[#FAEEEE] transition-colors cursor-pointer flex items-center gap-1"
-                  >
-                    <XCircle size={13} />
-                    <span>Cancel</span>
-                  </button>
-                )}
-                {activeAppointment.status !== 'upcoming' && (
-                  <button
-                    type="button"
-                    onClick={() => handleUpdateAppointmentStatus(activeAppointment, 'upcoming')}
-                    className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white text-[#171C19] border border-[#E8ECE8] hover:bg-white transition-colors cursor-pointer"
-                  >
-                    Reopen (Upcoming)
-                  </button>
-                )}
-              </div>
+              {(() => {
+                const activeEffective = getEffectiveAppointmentStatus(activeAppointment, liveTimeNow.getTime());
+                return (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {activeEffective !== 'completed' && (
+                      <button
+                        type="button"
+                        onClick={() => handleUpdateAppointmentStatus(activeAppointment, 'completed')}
+                        className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[#087F5B] text-white hover:bg-[#075C46] transition-colors cursor-pointer flex items-center gap-1"
+                      >
+                        <Check size={13} />
+                        <span>Mark Completed</span>
+                      </button>
+                    )}
+                    {activeEffective !== 'no_show' && (
+                      <button
+                        type="button"
+                        onClick={() => handleUpdateAppointmentStatus(activeAppointment, 'no_show')}
+                        className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white text-[#B7791F] border border-[#B7791F]/30 hover:bg-[#FBF4E8] transition-colors cursor-pointer"
+                      >
+                        Mark No-Show
+                      </button>
+                    )}
+                    {activeEffective !== 'cancelled' && (
+                      <button
+                        type="button"
+                        onClick={() => handleUpdateAppointmentStatus(activeAppointment, 'cancelled')}
+                        className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white text-[#C44D4D] border border-[#C44D4D]/30 hover:bg-[#FAEEEE] transition-colors cursor-pointer flex items-center gap-1"
+                      >
+                        <XCircle size={13} />
+                        <span>Cancel</span>
+                      </button>
+                    )}
+                    {(activeEffective === 'cancelled' || activeEffective === 'no_show') && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleUpdateAppointmentStatus(
+                            activeAppointment,
+                            getEffectiveAppointmentStatus(
+                              { date: activeAppointment.date, time: activeAppointment.time, status: 'upcoming' },
+                              Date.now(),
+                            ),
+                          )
+                        }
+                        className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white text-[#171C19] border border-[#E8ECE8] hover:bg-white transition-colors cursor-pointer"
+                      >
+                        Reopen
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Footer */}

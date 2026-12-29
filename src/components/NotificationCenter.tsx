@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { Bell, CheckCheck, ChevronRight } from 'lucide-react';
 import { useCRM } from '../context/CRMContext';
-import { parseLocalDate } from '../utils/dateFilters';
+import { parseLocalDate, useReactiveNow } from '../utils/dateFilters';
 import { formatProviderLabel, sanitizeProviderText } from '../utils/providerLabels';
 import {
   doesActivityBelongToLead,
@@ -13,6 +13,7 @@ import {
   resolveDealPhone,
 } from '../utils/entityMatching';
 import {
+  getEffectiveAppointmentStatus,
   getLeadAppointmentSummary,
   isAppointmentRescheduled,
 } from '../utils/appointmentLifecycle';
@@ -104,6 +105,8 @@ function getSafeTimestamp(dateStr?: string): number {
 export default function NotificationCenter() {
   const { state } = useCRM();
   const navigate = useNavigate();
+  const liveNow = useReactiveNow('minute');
+  const nowMs = liveNow.getTime();
   const [open, setOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<NotificationTab>('all');
   const [scope, setScope] = useState<ActivityScope>('all');
@@ -169,7 +172,7 @@ export default function NotificationCenter() {
       .map(lead => {
         const matchedApts = state.appointments.filter(a => !a.isDeleted && doesAppointmentBelongToLead(a, lead));
         const matchedDeals = state.deals.filter(d => !d.isDeleted && doesDealBelongToLead(d, lead, state.appointments));
-        const aptSummary = getLeadAppointmentSummary(lead, state.appointments, state.activities);
+        const aptSummary = getLeadAppointmentSummary(lead, state.appointments, state.activities, nowMs);
         const srcLabel = SOURCE_LABELS[lead.source] || lead.source || 'Lead';
         const timestamp = lead.lastActivity || lead.dateReceived;
         const isCurrent =
@@ -187,7 +190,9 @@ export default function NotificationCenter() {
         };
 
         let categoryLabel = statusLabelMap[lead.status] || 'Lead';
-        if (aptSummary.state === 'rescheduled' && (lead.status === 'booked' || lead.status === 'new' || lead.status === 'regular')) {
+        if (aptSummary.state === 'in_progress' && (lead.status === 'booked' || lead.status === 'new' || lead.status === 'regular')) {
+          categoryLabel = 'Meeting In Progress';
+        } else if (aptSummary.state === 'rescheduled' && (lead.status === 'booked' || lead.status === 'new' || lead.status === 'regular')) {
           categoryLabel = 'Rescheduled Meeting';
         } else if (aptSummary.state === 'cancelled' && lead.status === 'booked') {
           categoryLabel = 'Cancelled Meeting';
@@ -205,7 +210,9 @@ export default function NotificationCenter() {
         const summaryPrefix = contextParts.length > 0 ? `${contextParts.join(' · ')} · ` : '';
 
         let leadDetail = lead.nextAction || lead.aiSummary || lead.customerIntent || 'Lead profile registered';
-        if (aptSummary.state === 'rescheduled' && aptSummary.primaryAppointment) {
+        if (aptSummary.state === 'in_progress' && aptSummary.primaryAppointment) {
+          leadDetail = `In progress: ${aptSummary.primaryAppointment.type} (${aptSummary.primaryAppointment.date} at ${aptSummary.primaryAppointment.time})`;
+        } else if (aptSummary.state === 'rescheduled' && aptSummary.primaryAppointment) {
           leadDetail = `Rescheduled to ${aptSummary.primaryAppointment.date} at ${aptSummary.primaryAppointment.time}`;
         } else if (aptSummary.state === 'cancelled' && aptSummary.primaryAppointment) {
           leadDetail = `Cancelled: ${aptSummary.primaryAppointment.type} (${aptSummary.primaryAppointment.date} at ${aptSummary.primaryAppointment.time})`;
@@ -234,7 +241,7 @@ export default function NotificationCenter() {
         };
       })
       .sort((a, b) => b.ts - a.ts);
-  }, [state.leads, state.appointments, state.deals, state.activities]);
+  }, [state.leads, state.appointments, state.deals, state.activities, nowMs]);
 
   // 2. Meetings page items (Appointments resolved with Name + Phone & live reschedule/cancel state)
   const meetingItems = useMemo<NotificationItem[]>(() => {
@@ -254,61 +261,69 @@ export default function NotificationCenter() {
       .map(apt => {
         const phone = resolveAppointmentPhone(apt, state.leads);
         const dateTimeStr = `${apt.date || ''}T${apt.time || '09:00'}`;
-        const rescheduled = isAppointmentRescheduled(apt, state.activities);
+        const effectiveStatus = getEffectiveAppointmentStatus(apt, nowMs);
+        const rescheduled = isAppointmentRescheduled(apt, state.activities, nowMs);
 
         const statusLabel =
-          apt.status === 'cancelled'
+          effectiveStatus === 'cancelled'
             ? 'Cancelled'
-            : apt.status === 'no_show'
+            : effectiveStatus === 'no_show'
             ? 'No-Show'
-            : apt.status === 'completed'
+            : effectiveStatus === 'completed'
             ? 'Completed'
+            : effectiveStatus === 'in_progress'
+            ? 'In Progress'
             : rescheduled
             ? 'Rescheduled'
             : 'Booked';
 
         const categoryPrefix = rescheduled
           ? 'Rescheduled Meeting'
-          : apt.status === 'cancelled'
+          : effectiveStatus === 'cancelled'
           ? 'Cancelled Meeting'
-          : apt.status === 'no_show'
+          : effectiveStatus === 'no_show'
           ? 'No-Show Meeting'
-          : apt.status === 'completed'
+          : effectiveStatus === 'completed'
           ? 'Completed Meeting'
+          : effectiveStatus === 'in_progress'
+          ? 'Meeting In Progress'
           : 'Meeting Booked';
 
         const detailPrefix = rescheduled
           ? 'Rescheduled to '
-          : apt.status === 'cancelled'
+          : effectiveStatus === 'in_progress'
+          ? 'In progress since '
+          : effectiveStatus === 'cancelled'
           ? 'Cancelled slot: '
-          : apt.status === 'no_show'
+          : effectiveStatus === 'no_show'
           ? 'Missed slot: '
           : '';
 
+        const isActive = effectiveStatus === 'upcoming' || effectiveStatus === 'in_progress';
         const changeTimestamp = latestActByAptId.get(apt.id) || apt.updatedAt || apt.createdAt || apt.date;
 
         return {
-          id: `meeting:${apt.id}:${rescheduled ? 'rescheduled' : apt.status}:${apt.date}:${apt.time}`,
+          id: `meeting:${apt.id}:${rescheduled ? 'rescheduled' : effectiveStatus}:${apt.date}:${apt.time}`,
           tab: 'meetings' as const,
           kind: 'meeting' as const,
           title: apt.customerName || 'Client',
           phoneLabel: phone || undefined,
           categoryLabel: `${categoryPrefix} · ${apt.type || 'Consultation'}`,
           stateType:
-            apt.status === 'cancelled' || apt.status === 'no_show'
+            effectiveStatus === 'cancelled' || effectiveStatus === 'no_show'
               ? ('failed' as const)
-              : apt.status === 'upcoming'
+              : isActive
               ? ('current' as const)
               : ('history' as const),
-          stateText: `${apt.status === 'upcoming' ? 'Current' : 'History'} · ${statusLabel}`,
+          stateText: `${isActive ? 'Current' : 'History'} · ${statusLabel}`,
           detailText: `${detailPrefix}${apt.date} at ${apt.time}${apt.assignedTo ? ` · ${apt.assignedTo}` : ''}`,
           timestamp: changeTimestamp,
           ts: getSafeTimestamp(changeTimestamp) || getSafeTimestamp(dateTimeStr) || getSafeTimestamp(apt.date),
-          redirectTo: '/meetings',
+          redirectTo: `/meetings/${effectiveStatus}`,
         };
       })
       .sort((a, b) => b.ts - a.ts);
-  }, [state.appointments, state.leads, state.activities]);
+  }, [state.appointments, state.leads, state.activities, nowMs]);
 
   // 3. Deals page items (resolved via Name + Phone or linked Appointment)
   const dealItems = useMemo<NotificationItem[]>(() => {
@@ -438,7 +453,12 @@ export default function NotificationCenter() {
       if (act.type === 'appointment') {
         const aptId = typeof act.metadata?.appointmentId === 'string' ? act.metadata.appointmentId : '';
         const liveApt = aptId ? state.appointments.find(a => a.id === aptId) : undefined;
-        const liveRescheduled = liveApt && !liveApt.isDeleted ? isAppointmentRescheduled(liveApt, state.activities) : false;
+        const liveEffectiveStatus = liveApt && !liveApt.isDeleted
+          ? getEffectiveAppointmentStatus(liveApt, nowMs)
+          : undefined;
+        const liveRescheduled = liveApt && !liveApt.isDeleted
+          ? isAppointmentRescheduled(liveApt, state.activities, nowMs)
+          : false;
         const metaAction = typeof act.metadata?.action === 'string' ? act.metadata.action : '';
         const descLower = (act.description || '').toLowerCase();
 
@@ -453,9 +473,12 @@ export default function NotificationCenter() {
           if (!liveApt || liveApt.isDeleted) {
             stateType = 'history';
             stateText = 'History · Superseded';
-          } else if (liveApt.status !== 'upcoming') {
+          } else if (liveEffectiveStatus === 'in_progress') {
+            stateType = 'current';
+            stateText = 'In Progress';
+          } else if (liveEffectiveStatus !== 'upcoming') {
             stateType = 'history';
-            stateText = `History · Now ${liveApt.status.replace('_', ' ')}`;
+            stateText = `History · Now ${(liveEffectiveStatus || liveApt.status).replace(/_/g, ' ')}`;
           } else {
             stateType = 'current';
             stateText = 'Rescheduled';
@@ -479,17 +502,23 @@ export default function NotificationCenter() {
         } else {
           const isSupersededByNewerAct = Boolean(aptId && latestActIdByAptId.get(aptId) && latestActIdByAptId.get(aptId) !== act.id);
           const liveChangedAwayFromInitialBooking = Boolean(
-            liveApt && (liveApt.isDeleted || liveApt.status !== 'upcoming' || liveRescheduled),
+            liveApt && (liveApt.isDeleted || liveEffectiveStatus !== 'upcoming' || liveRescheduled),
           );
           if (isSupersededByNewerAct || liveChangedAwayFromInitialBooking) {
-            categoryLabel = 'Initial Booking (History)';
-            stateType = 'history';
+            categoryLabel = liveEffectiveStatus === 'in_progress' && !isSupersededByNewerAct
+              ? 'Meeting In Progress'
+              : 'Initial Booking (History)';
+            stateType = liveEffectiveStatus === 'in_progress' && !isSupersededByNewerAct
+              ? 'current'
+              : 'history';
             if (!liveApt || liveApt.isDeleted) {
               stateText = 'History · Superseded';
             } else if (liveRescheduled) {
               stateText = 'History · Now Rescheduled';
+            } else if (liveEffectiveStatus === 'in_progress') {
+              stateText = isSupersededByNewerAct ? 'History · Now In Progress' : 'In Progress';
             } else {
-              stateText = `History · Now ${liveApt.status.replace('_', ' ')}`;
+              stateText = `History · Now ${(liveEffectiveStatus || liveApt.status).replace(/_/g, ' ')}`;
             }
           } else {
             categoryLabel = 'Appointment Booked';
@@ -516,7 +545,7 @@ export default function NotificationCenter() {
     });
 
     return items.sort((a, b) => b.ts - a.ts);
-  }, [state.conversations, state.calls, state.automations, state.activities, state.leads, state.appointments]);
+  }, [state.conversations, state.calls, state.automations, state.activities, state.leads, state.appointments, nowMs]);
 
   const allItems = useMemo<NotificationItem[]>(() => {
     return [...leadItems, ...meetingItems, ...dealItems, ...logItems].sort((a, b) => b.ts - a.ts);

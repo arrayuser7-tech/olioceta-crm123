@@ -19,12 +19,16 @@ import {
   type BusinessSettings,
   type ActivityEvent,
   type PipelineStage,
+  type Invoice,
 } from '../types';
 
 import { api, ApiError, getAuthToken, removeAuthToken } from '../api/client';
 import { normalizeExplicitLeadStatus, resolveLeadStatus } from '../utils/leadStatus';
 import { doesAppointmentBelongToLead, doesDealBelongToLead } from '../utils/entityMatching';
-import { computeNextLeadPipelineState } from '../utils/appointmentLifecycle';
+import {
+  computeNextLeadPipelineState,
+  getEffectiveAppointmentStatus,
+} from '../utils/appointmentLifecycle';
 
 function applyLeadLifecycleStatuses(
   leads: Lead[],
@@ -53,6 +57,7 @@ export interface CRMState {
   leads: Lead[];
   appointments: Appointment[];
   deals: Deal[];
+  invoices: Invoice[];
   calls: Call[];
   conversations: Conversation[];
   campaigns: Campaign[];
@@ -83,6 +88,9 @@ export type CRMAction =
   | { type: 'ADD_DEAL'; deal: Deal }
   | { type: 'UPDATE_DEAL'; deal: Deal }
   | { type: 'DELETE_DEAL'; id: string }
+  | { type: 'SET_INVOICES'; invoices: Invoice[] }
+  | { type: 'UPSERT_INVOICE'; invoice: Invoice }
+  | { type: 'REMOVE_INVOICE'; id: string }
   | { type: 'SYNC_LEAD_LIFECYCLES' }
   | { type: 'SET_SYNC_ERROR'; error: string | null }
   | { type: 'UPDATE_SETTINGS'; settings: Partial<BusinessSettings> }
@@ -126,6 +134,7 @@ const initialState: CRMState = {
   leads: [],
   appointments: [],
   deals: [],
+  invoices: [],
   calls: [],
   conversations: [],
   campaigns: [],
@@ -190,7 +199,7 @@ function crmReducer(state: CRMState, action: CRMAction): CRMState {
 
     case 'LOGOUT':
       removeAuthToken();
-      return { ...state, isAuthenticated: false, playDashboardEntrance: false };
+      return { ...state, isAuthenticated: false, playDashboardEntrance: false, invoices: [] };
 
     case 'ADD_LEAD': {
       const normalizedLead: Lead = {
@@ -228,9 +237,12 @@ function crmReducer(state: CRMState, action: CRMAction): CRMState {
       };
 
     case 'ADD_APPOINTMENT': {
-      const nowIso = new Date().toISOString();
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const effectiveStatus = getEffectiveAppointmentStatus(action.appointment, nowMs);
       const aptWithTimestamps: Appointment = {
         ...action.appointment,
+        status: effectiveStatus,
         createdAt: action.appointment.createdAt || nowIso,
         updatedAt: nowIso,
       };
@@ -250,10 +262,12 @@ function crmReducer(state: CRMState, action: CRMAction): CRMState {
           ? `Appointment marked no-show: ${aptWithTimestamps.type} (${aptWithTimestamps.date} at ${aptWithTimestamps.time})`
           : initialAction === 'completed'
           ? `Appointment completed: ${aptWithTimestamps.type} (${aptWithTimestamps.date} at ${aptWithTimestamps.time})`
+          : aptWithTimestamps.status === 'in_progress'
+          ? `Appointment in progress: ${aptWithTimestamps.type} (${aptWithTimestamps.date} at ${aptWithTimestamps.time})`
           : `Appointment scheduled: ${aptWithTimestamps.type} on ${aptWithTimestamps.date} at ${aptWithTimestamps.time}`;
 
       const optimisticAct: ActivityEvent = {
-        id: `act-opt-${Date.now()}`,
+        id: `act-opt-${nowMs}`,
         leadId: aptWithTimestamps.leadId || aptWithTimestamps.id,
         type: 'appointment',
         description: initialDesc,
@@ -297,21 +311,27 @@ function crmReducer(state: CRMState, action: CRMAction): CRMState {
     }
 
     case 'UPDATE_APPOINTMENT': {
-      const nowIso = new Date().toISOString();
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
       const prevApt = state.appointments.find(a => a.id === action.appointment.id);
-      const isCancelled = action.appointment.status === 'cancelled' && prevApt?.status !== 'cancelled';
-      const isCompleted = action.appointment.status === 'completed' && prevApt?.status !== 'completed';
-      const isNoShow = action.appointment.status === 'no_show' && prevApt?.status !== 'no_show';
+      const prevEffectiveStatus = prevApt
+        ? getEffectiveAppointmentStatus(prevApt, nowMs)
+        : undefined;
+      const nextEffectiveStatus = getEffectiveAppointmentStatus(action.appointment, nowMs);
+
+      const isCancelled = nextEffectiveStatus === 'cancelled' && prevEffectiveStatus !== 'cancelled';
+      const isCompleted = nextEffectiveStatus === 'completed' && prevEffectiveStatus !== 'completed';
+      const isNoShow = nextEffectiveStatus === 'no_show' && prevEffectiveStatus !== 'no_show';
       const isReactivated = Boolean(
         prevApt &&
-        (prevApt.status === 'cancelled' || prevApt.status === 'no_show') &&
-        action.appointment.status === 'upcoming',
+        (prevEffectiveStatus === 'cancelled' || prevEffectiveStatus === 'no_show') &&
+        (nextEffectiveStatus === 'upcoming' || nextEffectiveStatus === 'in_progress'),
       );
       const dateOrTimeChanged = Boolean(
         prevApt && (prevApt.date !== action.appointment.date || prevApt.time !== action.appointment.time),
       );
       const isRescheduled =
-        action.appointment.status === 'upcoming' &&
+        (nextEffectiveStatus === 'upcoming' || nextEffectiveStatus === 'in_progress') &&
         !isCancelled &&
         !isCompleted &&
         !isNoShow &&
@@ -319,6 +339,7 @@ function crmReducer(state: CRMState, action: CRMAction): CRMState {
 
       const updatedApt: Appointment = {
         ...action.appointment,
+        status: nextEffectiveStatus,
         updatedAt: nowIso,
       };
       const nextAppointments = state.appointments.map(a =>
@@ -441,6 +462,23 @@ function crmReducer(state: CRMState, action: CRMAction): CRMState {
       };
     }
 
+    case 'SET_INVOICES':
+      return { ...state, invoices: action.invoices };
+
+    case 'UPSERT_INVOICE': {
+      const exists = state.invoices.some(inv => inv.id === action.invoice.id);
+      const nextInvoices = exists
+        ? state.invoices.map(inv => (inv.id === action.invoice.id ? action.invoice : inv))
+        : [action.invoice, ...state.invoices];
+      return { ...state, invoices: nextInvoices };
+    }
+
+    case 'REMOVE_INVOICE':
+      return {
+        ...state,
+        invoices: state.invoices.filter(inv => inv.id !== action.id),
+      };
+
     case 'SYNC_LEAD_LIFECYCLES':
       return {
         ...state,
@@ -502,6 +540,7 @@ export function CRMProvider({ children }: { children: ReactNode }) {
         leads,
         appointments,
         deals,
+        invoices,
         calls,
         conversations,
         automations,
@@ -513,6 +552,7 @@ export function CRMProvider({ children }: { children: ReactNode }) {
         api.getLeads().catch(() => []),
         api.getAppointments().catch(() => []),
         api.getDeals().catch(() => []),
+        api.getInvoices().catch(() => []),
         api.getCalls().catch(() => []),
         api.getConversations().catch(() => []),
         api.getAutomations().catch(() => []),
@@ -528,6 +568,7 @@ export function CRMProvider({ children }: { children: ReactNode }) {
           leads,
           appointments,
           deals,
+          invoices,
           calls,
           conversations,
           automations,
@@ -552,6 +593,7 @@ export function CRMProvider({ children }: { children: ReactNode }) {
         api.getLeads(),
         api.getAppointments(),
         api.getDeals(),
+        api.getInvoices(),
         api.getCalls(),
         api.getConversations(),
         api.getAutomations(),
@@ -564,10 +606,11 @@ export function CRMProvider({ children }: { children: ReactNode }) {
       if (results[0].status === 'fulfilled') payload.leads = results[0].value;
       if (results[1].status === 'fulfilled') payload.appointments = results[1].value;
       if (results[2].status === 'fulfilled') payload.deals = results[2].value;
-      if (results[3].status === 'fulfilled') payload.calls = results[3].value;
-      if (results[4].status === 'fulfilled') payload.conversations = results[4].value;
-      if (results[5].status === 'fulfilled') payload.automations = results[5].value;
-      if (results[6].status === 'fulfilled') payload.activities = results[6].value;
+      if (results[3].status === 'fulfilled') payload.invoices = results[3].value;
+      if (results[4].status === 'fulfilled') payload.calls = results[4].value;
+      if (results[5].status === 'fulfilled') payload.conversations = results[5].value;
+      if (results[6].status === 'fulfilled') payload.automations = results[6].value;
+      if (results[7].status === 'fulfilled') payload.activities = results[7].value;
 
       if (Object.keys(payload).length > 0) {
         rawDispatch({ type: 'SET_INITIAL_DATA', payload });
@@ -800,18 +843,19 @@ export function CRMProvider({ children }: { children: ReactNode }) {
             Promise.all([
               api.getAppointments(),
               api.getLeads(),
+              api.getDeals(),
               api.getActivities(),
-            ]).then(([appointments, leads, activities]) => {
+            ]).then(([appointments, leads, deals, activities]) => {
               const nextAppointments = appointments.some(a => a.id === savedApt.id)
                 ? appointments.map(a => (a.id === savedApt.id ? savedApt : a))
                 : [savedApt, ...appointments];
               rawDispatch({
                 type: 'SET_INITIAL_DATA',
-                payload: { appointments: nextAppointments, leads, activities },
+                payload: { appointments: nextAppointments, leads, deals, activities },
               });
             }),
           'Failed to update appointment',
-          ['appointments', 'leads'],
+          ['appointments', 'leads', 'deals'],
         );
         break;
       case 'ADD_DEAL':

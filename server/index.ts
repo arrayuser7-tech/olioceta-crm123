@@ -17,6 +17,7 @@ import analyticsRoutes from './routes/analytics.routes';
 import settingsRoutes from './routes/settings.routes';
 import activitiesRoutes from './routes/activities.routes';
 import messagesRoutes from './routes/messages.routes';
+import invoicesRoutes from './routes/invoices.routes';
 import { outboxDispatcher } from './services/outbox.service';
 
 const app = express();
@@ -50,6 +51,7 @@ app.use('/api', costsRoutes);
 app.use('/api', analyticsRoutes);
 app.use('/api', activitiesRoutes);
 app.use('/api', messagesRoutes);
+app.use('/api/invoices', invoicesRoutes);
 
 // 404 Handler for API
 app.use('/api', (_req, res) => {

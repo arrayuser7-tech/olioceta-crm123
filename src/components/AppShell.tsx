@@ -4,7 +4,7 @@ import { useCRM } from '../context/CRMContext';
 import {
   LayoutDashboard, Users, Calendar, Handshake, Kanban,
   Phone, Megaphone, Zap, BarChart3, DollarSign, Settings,
-  Menu, X, LogOut, ChevronLeft, ShieldCheck,
+  Menu, X, LogOut, ChevronLeft, ShieldCheck, FileText,
 } from 'lucide-react';
 import BusinessLogo from './BusinessLogo';
 import NotificationCenter from './NotificationCenter';
@@ -25,6 +25,7 @@ const navItems = [
   { path: '/leads', icon: Users, label: 'Leads' },
   { path: '/meetings', icon: Calendar, label: 'Meetings' },
   { path: '/deals', icon: Handshake, label: 'Deals' },
+  { path: '/invoices', icon: FileText, label: 'Invoices' },
   { path: '/pipeline', icon: Kanban, label: 'Pipeline' },
   { path: '/calls', icon: Phone, label: 'Calls' },
   { path: '/campaigns', icon: Megaphone, label: 'Campaigns' },

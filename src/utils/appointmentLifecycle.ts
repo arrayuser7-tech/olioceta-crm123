@@ -1,8 +1,9 @@
-import type { ActivityEvent, Appointment, Lead, PipelineStage } from '../types';
+import type { ActivityEvent, Appointment, AppointmentStatus, Lead, PipelineStage } from '../types';
 import { doesAppointmentBelongToLead } from './entityMatching';
 
 export type LeadMeetingState =
   | 'rescheduled'
+  | 'in_progress'
   | 'booked'
   | 'completed'
   | 'cancelled'
@@ -13,6 +14,7 @@ export interface LeadAppointmentSummary {
   state: LeadMeetingState;
   allAppointments: Appointment[];
   upcomingAppointments: Appointment[];
+  inProgressAppointments: Appointment[];
   completedAppointments: Appointment[];
   cancelledAppointments: Appointment[];
   noShowAppointments: Appointment[];
@@ -20,13 +22,84 @@ export interface LeadAppointmentSummary {
   isRescheduled: boolean;
 }
 
+/**
+ * Parses an appointment's date (YYYY-MM-DD or parseable string) and time (24h "14:30" or 12h "02:30 PM")
+ * in LOCAL time so UTC offsets never shift the calendar day or trigger premature transitions.
+ */
+export function getAppointmentScheduledTimestamp(
+  dateStr?: string | null,
+  timeStr?: string | null,
+): number | null {
+  if (!dateStr || typeof dateStr !== 'string') return null;
+  const trimmedDate = dateStr.trim();
+  if (!trimmedDate) return null;
+
+  let year: number;
+  let month: number;
+  let day: number;
+
+  const isoMatch = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(trimmedDate);
+  if (isoMatch) {
+    year = Number(isoMatch[1]);
+    month = Number(isoMatch[2]) - 1;
+    day = Number(isoMatch[3]);
+    const check = new Date(year, month, day);
+    if (check.getFullYear() !== year || check.getMonth() !== month || check.getDate() !== day) {
+      return null;
+    }
+  } else {
+    const parsedDate = new Date(trimmedDate);
+    if (Number.isNaN(parsedDate.getTime())) return null;
+    year = parsedDate.getFullYear();
+    month = parsedDate.getMonth();
+    day = parsedDate.getDate();
+  }
+
+  let hours = 0;
+  let minutes = 0;
+  if (timeStr && typeof timeStr === 'string') {
+    const timeMatch = /^(\d{1,2}):(\d{2})(?:\s*(am|pm))?/i.exec(timeStr.trim());
+    if (timeMatch) {
+      hours = Number(timeMatch[1]);
+      minutes = Number(timeMatch[2]);
+      const meridiem = timeMatch[3]?.toLowerCase();
+      if (meridiem === 'pm' && hours < 12) hours += 12;
+      if (meridiem === 'am' && hours === 12) hours = 0;
+      if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) {
+        return null;
+      }
+    }
+  }
+
+  const ts = new Date(year, month, day, hours, minutes, 0, 0).getTime();
+  return Number.isNaN(ts) ? null : ts;
+}
+
+/**
+ * Single source of truth for an appointment's time-aware status:
+ * - Explicit terminal statuses ('completed', 'cancelled', 'no_show') ALWAYS stay as stored.
+ * - Non-terminal appointments ('upcoming' or 'in_progress'):
+ *   - Scheduled strictly AFTER nowMs -> 'upcoming'
+ *   - Scheduled AT or BEFORE nowMs -> 'in_progress'
+ */
+export function getEffectiveAppointmentStatus(
+  apt: Pick<Appointment, 'date' | 'time' | 'status'>,
+  nowMs = Date.now(),
+): AppointmentStatus {
+  if (apt.status === 'completed' || apt.status === 'cancelled' || apt.status === 'no_show') {
+    return apt.status;
+  }
+
+  const scheduledMs = getAppointmentScheduledTimestamp(apt.date, apt.time);
+  if (scheduledMs !== null && scheduledMs <= nowMs) {
+    return 'in_progress';
+  }
+  return 'upcoming';
+}
+
 function getAptSortMs(apt: Appointment): number {
-  const datePart = apt.date || '1970-01-01';
-  const timePart = apt.time || '00:00';
-  const parsed = new Date(`${datePart} ${timePart}`).getTime();
-  if (!Number.isNaN(parsed)) return parsed;
-  const dateOnly = new Date(datePart).getTime();
-  return Number.isNaN(dateOnly) ? 0 : dateOnly;
+  const ts = getAppointmentScheduledTimestamp(apt.date, apt.time);
+  return ts !== null ? ts : 0;
 }
 
 function getLatestTouchMs(apt: Appointment): number {
@@ -37,15 +110,16 @@ function getLatestTouchMs(apt: Appointment): number {
 
 /**
  * Checks whether an appointment has been rescheduled.
- * Only active 'upcoming' appointments are reported as currently rescheduled;
- * if a previously rescheduled appointment was later cancelled/no-show/completed,
- * its current terminal status takes precedence.
+ * Only future active 'upcoming' appointments are reported as currently rescheduled;
+ * once a rescheduled meeting passes current time it transitions to 'in_progress',
+ * and once completed/cancelled/no-show its terminal status takes precedence.
  */
 export function isAppointmentRescheduled(
-  apt: Pick<Appointment, 'id' | 'status' | 'notes'>,
+  apt: Pick<Appointment, 'id' | 'status' | 'notes' | 'date' | 'time'>,
   activities: Pick<ActivityEvent, 'type' | 'description' | 'date' | 'metadata'>[] = [],
+  nowMs = Date.now(),
 ): boolean {
-  if (apt.status !== 'upcoming') return false;
+  if (getEffectiveAppointmentStatus(apt, nowMs) !== 'upcoming') return false;
 
   const notes = (apt.notes || '').toLowerCase();
   if (notes.includes('[rescheduled')) return true;
@@ -71,35 +145,57 @@ export function getLeadAppointmentSummary(
   lead: Pick<Lead, 'id' | 'name' | 'phone'>,
   appointments: Appointment[] = [],
   activities: ActivityEvent[] = [],
+  nowMs = Date.now(),
 ): LeadAppointmentSummary {
   const allAppointments = appointments.filter(
     a => !a.isDeleted && doesAppointmentBelongToLead(a, lead),
   );
 
   const upcomingAppointments = allAppointments
-    .filter(a => a.status === 'upcoming')
+    .filter(a => getEffectiveAppointmentStatus(a, nowMs) === 'upcoming')
     .sort((a, b) => getAptSortMs(a) - getAptSortMs(b));
 
+  const inProgressAppointments = allAppointments
+    .filter(a => getEffectiveAppointmentStatus(a, nowMs) === 'in_progress')
+    .sort((a, b) => getAptSortMs(b) - getAptSortMs(a));
+
   const completedAppointments = allAppointments
-    .filter(a => a.status === 'completed')
+    .filter(a => getEffectiveAppointmentStatus(a, nowMs) === 'completed')
     .sort((a, b) => getAptSortMs(b) - getAptSortMs(a));
 
   const cancelledAppointments = allAppointments
-    .filter(a => a.status === 'cancelled')
+    .filter(a => getEffectiveAppointmentStatus(a, nowMs) === 'cancelled')
     .sort((a, b) => getLatestTouchMs(b) - getLatestTouchMs(a) || getAptSortMs(b) - getAptSortMs(a));
 
   const noShowAppointments = allAppointments
-    .filter(a => a.status === 'no_show')
+    .filter(a => getEffectiveAppointmentStatus(a, nowMs) === 'no_show')
     .sort((a, b) => getLatestTouchMs(b) - getLatestTouchMs(a) || getAptSortMs(b) - getAptSortMs(a));
 
+  if (inProgressAppointments.length > 0) {
+    return {
+      state: 'in_progress',
+      allAppointments,
+      upcomingAppointments,
+      inProgressAppointments,
+      completedAppointments,
+      cancelledAppointments,
+      noShowAppointments,
+      primaryAppointment: inProgressAppointments[0],
+      isRescheduled: false,
+    };
+  }
+
   if (upcomingAppointments.length > 0) {
-    const rescheduledUpcoming = upcomingAppointments.find(a => isAppointmentRescheduled(a, activities));
+    const rescheduledUpcoming = upcomingAppointments.find(a =>
+      isAppointmentRescheduled(a, activities, nowMs),
+    );
     const primaryAppointment = rescheduledUpcoming || upcomingAppointments[0];
     const isRescheduled = Boolean(rescheduledUpcoming);
     return {
       state: isRescheduled ? 'rescheduled' : 'booked',
       allAppointments,
       upcomingAppointments,
+      inProgressAppointments,
       completedAppointments,
       cancelledAppointments,
       noShowAppointments,
@@ -113,6 +209,7 @@ export function getLeadAppointmentSummary(
       state: 'completed',
       allAppointments,
       upcomingAppointments,
+      inProgressAppointments,
       completedAppointments,
       cancelledAppointments,
       noShowAppointments,
@@ -126,6 +223,7 @@ export function getLeadAppointmentSummary(
       state: 'cancelled',
       allAppointments,
       upcomingAppointments,
+      inProgressAppointments,
       completedAppointments,
       cancelledAppointments,
       noShowAppointments,
@@ -139,6 +237,7 @@ export function getLeadAppointmentSummary(
       state: 'no_show',
       allAppointments,
       upcomingAppointments,
+      inProgressAppointments,
       completedAppointments,
       cancelledAppointments,
       noShowAppointments,
@@ -151,6 +250,7 @@ export function getLeadAppointmentSummary(
     state: 'none',
     allAppointments,
     upcomingAppointments,
+    inProgressAppointments,
     completedAppointments,
     cancelledAppointments,
     noShowAppointments,
@@ -171,19 +271,25 @@ export function computeNextLeadPipelineState(
     activities?: ActivityEvent[];
     justUpdatedApt?: Appointment;
     isRescheduled?: boolean;
+    nowMs?: number;
   },
 ): {
   pipelineStage: PipelineStage;
   stageHistory: PipelineStage[];
   nextAction: string | undefined;
 } {
-  const summary = getLeadAppointmentSummary(lead, appointments, options?.activities || []);
+  const nowMs = options?.nowMs ?? Date.now();
+  const summary = getLeadAppointmentSummary(lead, appointments, options?.activities || [], nowMs);
   const currentHistory = (lead.stageHistory && lead.stageHistory.length > 0
     ? [...lead.stageHistory]
     : [lead.pipelineStage || 'leads']) as PipelineStage[];
 
-  // Active upcoming or completed appointment -> lead legitimately belongs in meeting_booked (unless already deal_won)
-  if (summary.upcomingAppointments.length > 0 || summary.completedAppointments.length > 0) {
+  // Active upcoming, in-progress, or completed appointment -> lead legitimately belongs in meeting_booked (unless already deal_won)
+  if (
+    summary.upcomingAppointments.length > 0 ||
+    summary.inProgressAppointments.length > 0 ||
+    summary.completedAppointments.length > 0
+  ) {
     const nextHistory = currentHistory.includes('meeting_booked')
       ? currentHistory
       : [...currentHistory, 'meeting_booked' as PipelineStage];
@@ -192,7 +298,10 @@ export function computeNextLeadPipelineState(
       lead.pipelineStage === 'deal_won' ? 'deal_won' : 'meeting_booked';
 
     let nextAction = lead.nextAction;
-    if (summary.primaryAppointment && summary.upcomingAppointments.length > 0) {
+    if (summary.inProgressAppointments.length > 0 && summary.primaryAppointment) {
+      const apt = summary.primaryAppointment;
+      nextAction = `In progress: ${apt.type} (${apt.date} at ${apt.time})`;
+    } else if (summary.primaryAppointment && summary.upcomingAppointments.length > 0) {
       const apt = summary.primaryAppointment;
       const rescheduled =
         options?.isRescheduled ||

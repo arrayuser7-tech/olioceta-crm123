@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { Lead, Appointment, Deal, CostEntry, TimePeriod } from '@/types';
+import type { Lead, Appointment, Deal, CostEntry, Invoice, TimePeriod } from '@/types';
 import { getRevenueChartData } from './crmCalculations';
 
 export type { TimePeriod };
@@ -242,6 +242,20 @@ export function filterCostsByPeriod(
   if (period === 'all') return costs;
   const range = getDateRange(period, now);
   return costs.filter(c => isDateInRange(c.date, range));
+}
+
+export function filterPaidInvoicesByPeriod<T extends Pick<Invoice, 'status' | 'paidAt' | 'issueDate'>>(
+  invoices: T[],
+  period: TimePeriod | string,
+  now?: Date,
+): T[] {
+  const paid = invoices.filter(inv => inv.status === 'paid');
+  if (period === 'all') return paid;
+  const range = getDateRange(period, now);
+  return paid.filter(inv => {
+    const revDate = (inv.paidAt ? inv.paidAt.slice(0, 10) : '') || inv.issueDate;
+    return isDateInRange(revDate, range);
+  });
 }
 
 // Generate aggregated revenue data based on period and canonical deals

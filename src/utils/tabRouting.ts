@@ -20,11 +20,14 @@ export type LeadsTab = (typeof LEADS_TABS)[number];
 export const DEALS_TABS = ['all', 'pending', 'won', 'lost'] as const;
 export type DealsTab = (typeof DEALS_TABS)[number];
 
-export const MEETINGS_TABS = ['all', 'upcoming', 'completed', 'cancelled', 'no_show'] as const;
+export const MEETINGS_TABS = ['all', 'upcoming', 'in_progress', 'completed', 'cancelled', 'no_show'] as const;
 export type MeetingsTab = (typeof MEETINGS_TABS)[number];
 
 export const CALLS_TABS = ['all', 'inbound', 'outbound'] as const;
 export type CallsTab = (typeof CALLS_TABS)[number];
+
+export const INVOICES_TABS = ['all', 'draft', 'issued', 'paid', 'overdue', 'cancelled'] as const;
+export type InvoicesTab = (typeof INVOICES_TABS)[number];
 
 export function isValidTab<T extends readonly string[]>(
   allowed: T,
@@ -106,6 +109,7 @@ export const TAB_PAGE_LABELS: Record<string, Record<string, string>> = {
   meetings: {
     all: 'All Appointments',
     upcoming: 'Upcoming',
+    in_progress: 'In Progress',
     completed: 'Completed',
     cancelled: 'Cancelled',
     no_show: 'No-Show',
@@ -114,6 +118,14 @@ export const TAB_PAGE_LABELS: Record<string, Record<string, string>> = {
     all: 'All Calls',
     inbound: 'Inbound',
     outbound: 'Outbound',
+  },
+  invoices: {
+    all: 'All Invoices',
+    draft: 'Drafts',
+    issued: 'Issued',
+    paid: 'Paid',
+    overdue: 'Overdue',
+    cancelled: 'Cancelled',
   },
 };
 
@@ -142,6 +154,8 @@ export function getSubPageLabel(pathname: string, search: string = ''): string |
       const q = params.get('status');
       effectiveTab = isValidTab(MEETINGS_TABS, q) ? q : 'all';
     } else if (section === 'calls') {
+      effectiveTab = 'all';
+    } else if (section === 'invoices') {
       effectiveTab = 'all';
     }
   }

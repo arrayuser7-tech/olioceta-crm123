@@ -15,6 +15,7 @@ import Campaigns from './pages/Campaigns';
 import Automation from './pages/Automation';
 import Analytics from './pages/Analytics';
 import Costs from './pages/Costs';
+import Invoices from './pages/Invoices';
 import Settings from './pages/Settings';
 
 class AppErrorBoundary extends React.Component<
@@ -92,6 +93,8 @@ function AuthenticatedApp() {
         <Route path="analytics" element={<Analytics />} />
         <Route path="costs" element={<Costs />} />
         <Route path="costs/:tab" element={<Costs />} />
+        <Route path="invoices" element={<Invoices />} />
+        <Route path="invoices/:tab" element={<Invoices />} />
         <Route path="settings" element={<Settings />} />
         <Route path="settings/:tab" element={<Settings />} />
         <Route path="*" element={<Navigate to="/" replace />} />

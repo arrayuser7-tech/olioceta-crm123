@@ -41,7 +41,10 @@ import {
   findMatchingLead,
   resolveAppointmentPhone,
 } from '@/utils/entityMatching';
-import { isAppointmentRescheduled } from '@/utils/appointmentLifecycle';
+import {
+  getEffectiveAppointmentStatus,
+  isAppointmentRescheduled,
+} from '@/utils/appointmentLifecycle';
 
 type CalendarViewMode = 'day' | 'week' | 'month' | 'list';
 
@@ -76,7 +79,10 @@ export default function Meetings() {
     }
   }, [viewParam]);
 
-  const now = useReactiveNow();
+  const now = useReactiveNow('minute');
+  const nowMs = now.getTime();
+  const getEffectiveStatus = (apt: Appointment): AppointmentStatus =>
+    getEffectiveAppointmentStatus(apt, nowMs);
 
   // Selected date anchor (auto-advances when the real calendar month rolls over unless user navigated away)
   const [currentDate, setCurrentDate] = useState<Date>(() => new Date());
@@ -107,6 +113,8 @@ export default function Meetings() {
     if (!live || live.isDeleted) return null;
     return live;
   }, [selectedApt, state.appointments]);
+
+  const activeSelectedStatus = activeSelectedApt ? getEffectiveStatus(activeSelectedApt) : null;
 
   // Appointment creation form state
   const [customerMode, setCustomerMode] = useState<'existing' | 'new'>('existing');
@@ -200,12 +208,10 @@ export default function Meetings() {
   // ─── Filtered Appointments ───
   const filteredAppointments = useMemo(() => {
     return periodScopedAppointments.filter(apt => {
-      // Status filter
+      // Status filter (evaluated using live time-aware effective status)
       if (activeStatusFilter !== 'all') {
-        if (activeStatusFilter === 'upcoming' && apt.status !== 'upcoming') return false;
-        if (activeStatusFilter === 'completed' && apt.status !== 'completed') return false;
-        if (activeStatusFilter === 'cancelled' && apt.status !== 'cancelled') return false;
-        if (activeStatusFilter === 'no_show' && apt.status !== 'no_show') return false;
+        const effectiveStatus = getEffectiveAppointmentStatus(apt, nowMs);
+        if (effectiveStatus !== activeStatusFilter) return false;
       }
 
       // Search query
@@ -222,16 +228,29 @@ export default function Meetings() {
 
       return true;
     });
-  }, [periodScopedAppointments, activeStatusFilter, searchQuery, state.leads]);
+  }, [periodScopedAppointments, activeStatusFilter, searchQuery, state.leads, nowMs]);
 
-  // Filter tabs count
-  const statusTabs = [
-    { key: 'all', label: 'All', count: periodScopedAppointments.length },
-    { key: 'upcoming', label: 'Upcoming', count: periodScopedAppointments.filter(a => a.status === 'upcoming').length },
-    { key: 'completed', label: 'Completed', count: periodScopedAppointments.filter(a => a.status === 'completed').length },
-    { key: 'cancelled', label: 'Cancelled', count: periodScopedAppointments.filter(a => a.status === 'cancelled').length },
-    { key: 'no_show', label: 'No-Show', count: periodScopedAppointments.filter(a => a.status === 'no_show').length },
-  ];
+  // Filter tabs count (reactive to live time transitions)
+  const statusTabs = useMemo(() => {
+    const counts = {
+      upcoming: 0,
+      in_progress: 0,
+      completed: 0,
+      cancelled: 0,
+      no_show: 0,
+    };
+    periodScopedAppointments.forEach(a => {
+      counts[getEffectiveAppointmentStatus(a, nowMs)] += 1;
+    });
+    return [
+      { key: 'all', label: 'All', count: periodScopedAppointments.length },
+      { key: 'upcoming', label: 'Upcoming', count: counts.upcoming },
+      { key: 'in_progress', label: 'In Progress', count: counts.in_progress },
+      { key: 'completed', label: 'Completed', count: counts.completed },
+      { key: 'cancelled', label: 'Cancelled', count: counts.cancelled },
+      { key: 'no_show', label: 'No-Show', count: counts.no_show },
+    ];
+  }, [periodScopedAppointments, nowMs]);
 
   // ─── Date Navigations ───
   const formatISODate = (d: Date) => {
@@ -382,6 +401,11 @@ export default function Meetings() {
       customerEmail = existing.email || '';
     }
 
+    const targetStatus = getEffectiveAppointmentStatus(
+      { date: formDate, time: formTime, status: 'upcoming' },
+      Date.now(),
+    );
+
     const createdApt: Appointment = {
       id: `apt-${Date.now()}`,
       leadId: targetLeadId,
@@ -394,7 +418,7 @@ export default function Meetings() {
       duration: Number(formDuration),
       assignedTo: formAssignedTo,
       location: formLocation,
-      status: 'upcoming',
+      status: targetStatus,
       notes: formNotes,
       reminders: [
         { date: `${formDate}T09:00:00`, method: 'WhatsApp', status: 'Scheduled' },
@@ -402,12 +426,16 @@ export default function Meetings() {
     };
 
     dispatch({ type: 'ADD_APPOINTMENT', appointment: createdApt });
-    if (activeStatusFilter !== 'all' && activeStatusFilter !== 'upcoming') {
-      navigate(buildTabUrl('/meetings', 'upcoming', searchParams, ['status']), { replace: true });
+    if (activeStatusFilter !== 'all' && activeStatusFilter !== targetStatus) {
+      navigate(buildTabUrl('/meetings', targetStatus, searchParams, ['status']), { replace: true });
     }
     playSound('appointments.booked');
     setIsCreateOpen(false);
-    setToastMessage(`Appointment booked for ${customerName}.`);
+    setToastMessage(
+      targetStatus === 'in_progress'
+        ? `Appointment logged as In Progress for ${customerName}.`
+        : `Appointment booked for ${customerName}.`,
+    );
 
     // Reset fields
     setFormName('');
@@ -452,22 +480,31 @@ export default function Meetings() {
       ? baseNotes
       : `${baseNotes}\n${rescheduleMarker}`.trim();
 
+    const targetStatus = getEffectiveAppointmentStatus(
+      { date: rescheduleData.date, time: rescheduleData.time, status: 'upcoming' },
+      Date.now(),
+    );
+
     const updated: Appointment = {
       ...activeSelectedApt,
       date: rescheduleData.date,
       time: rescheduleData.time,
-      status: 'upcoming',
+      status: targetStatus,
       notes: nextNotes,
     };
 
     dispatch({ type: 'UPDATE_APPOINTMENT', appointment: updated });
     setSelectedApt(updated);
-    if (activeStatusFilter !== 'all' && activeStatusFilter !== 'upcoming') {
-      navigate(buildTabUrl('/meetings', 'upcoming', searchParams, ['status']), { replace: true });
+    if (activeStatusFilter !== 'all' && activeStatusFilter !== targetStatus) {
+      navigate(buildTabUrl('/meetings', targetStatus, searchParams, ['status']), { replace: true });
     }
     playSound('appointments.rescheduled');
     setIsRescheduleOpen(false);
-    setToastMessage(`Rescheduled appointment for ${updated.customerName}.`);
+    setToastMessage(
+      targetStatus === 'in_progress'
+        ? `Rescheduled appointment for ${updated.customerName} (In Progress).`
+        : `Rescheduled appointment for ${updated.customerName}.`,
+    );
   };
 
   // Current day config for Day View
@@ -564,7 +601,11 @@ export default function Meetings() {
             <Filter size={14} className="text-[#087F5B]" />
             <span>
               Applied Dashboard Filter:{' '}
-              <strong>{statusParam ? `${statusParam.toUpperCase()} Appointments` : 'Filtered Appointments'}</strong>
+              <strong>
+                {statusParam
+                  ? `${statusParam.replace(/_/g, ' ').toUpperCase()} Appointments`
+                  : 'Filtered Appointments'}
+              </strong>
               {periodParam ? ` • Reporting Period: ${getDateRange(periodParam, now).label}` : ''}
             </span>
           </div>
@@ -697,34 +738,45 @@ export default function Meetings() {
                         </div>
                       ) : (
                         <div className="space-y-1.5" onClick={e => e.stopPropagation()}>
-                          {slotAppointments.map(apt => (
-                            <div
-                              key={apt.id}
-                              onClick={() => setSelectedApt(apt)}
-                              className={`p-3 rounded-lg border text-xs cursor-pointer shadow-xs transition-transform hover:scale-[1.01] ${
-                                apt.status === 'completed'
-                                  ? 'bg-[#EAF5EF] border-[#087F5B]/30 text-[#075C46]'
-                                  : apt.status === 'cancelled'
-                                  ? 'bg-[#F5F6F4] border-[#E8ECE8] text-[#737B75] line-through'
-                                  : 'bg-white border-[#087F5B]/40 text-[#171C19] border-l-4 border-l-[#087F5B]'
-                              }`}
-                            >
-                              <div className="flex items-center justify-between">
-                                <div className="flex items-center gap-2">
-                                  <span className="font-semibold">{apt.customerName}</span>
-                                  <span className="text-[11px] text-[#737B75]">• {apt.type}</span>
+                          {slotAppointments.map(apt => {
+                            const effectiveStatus = getEffectiveStatus(apt);
+                            return (
+                              <div
+                                key={apt.id}
+                                onClick={() => setSelectedApt(apt)}
+                                className={`p-3 rounded-lg border text-xs cursor-pointer shadow-xs transition-transform hover:scale-[1.01] ${
+                                  effectiveStatus === 'completed'
+                                    ? 'bg-[#EAF5EF] border-[#087F5B]/30 text-[#075C46]'
+                                    : effectiveStatus === 'in_progress'
+                                    ? 'bg-[#FBF4E8] border-[#B7791F]/35 text-[#8A5A12] border-l-4 border-l-[#B7791F]'
+                                    : effectiveStatus === 'no_show'
+                                    ? 'bg-[#FAEEEE] border-[#C44D4D]/30 text-[#9B2C2C]'
+                                    : effectiveStatus === 'cancelled'
+                                    ? 'bg-[#F5F6F4] border-[#E8ECE8] text-[#737B75] line-through'
+                                    : 'bg-white border-[#087F5B]/40 text-[#171C19] border-l-4 border-l-[#087F5B]'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between">
+                                  <div className="flex items-center gap-2">
+                                    <span className="font-semibold">{apt.customerName}</span>
+                                    <span className="text-[11px] text-[#737B75]">• {apt.type}</span>
+                                  </div>
+                                  <StatusBadge
+                                    status={
+                                      isAppointmentRescheduled(apt, state.activities, nowMs)
+                                        ? 'rescheduled'
+                                        : effectiveStatus
+                                    }
+                                  />
                                 </div>
-                                <StatusBadge
-                                  status={isAppointmentRescheduled(apt, state.activities) ? 'rescheduled' : apt.status}
-                                />
-                              </div>
                               <div className="flex items-center gap-3 mt-1 text-[11px] text-[#737B75]">
                                 <span className="font-mono">{apt.time} ({apt.duration} min)</span>
                                 <span>Doctor: {apt.assignedTo || 'General'}</span>
                                 <span>Room: {apt.location}</span>
                               </div>
-                            </div>
-                          ))}
+                              </div>
+                            );
+                          })}
                         </div>
                       )}
                     </div>
@@ -807,25 +859,34 @@ export default function Meetings() {
                             day.isClosed ? 'bg-[#F5F6F4]/40 cursor-not-allowed' : 'hover:bg-[#F5F6F4]/30 cursor-pointer'
                           }`}
                         >
-                          {dayAppointments.map(apt => (
-                            <div
-                              key={apt.id}
-                              onClick={e => {
-                                e.stopPropagation();
-                                setSelectedApt(apt);
-                              }}
-                              className={`p-1.5 rounded border text-[11px] font-medium leading-tight truncate mb-1 shadow-xs transition-transform hover:scale-[1.02] cursor-pointer ${
-                                apt.status === 'completed'
-                                  ? 'bg-[#EAF5EF] border-[#087F5B]/30 text-[#075C46]'
-                                  : apt.status === 'cancelled'
-                                  ? 'bg-[#F5F6F4] text-[#737B75] line-through'
-                                  : 'bg-white border-[#087F5B]/50 text-[#171C19] border-l-2 border-l-[#087F5B]'
-                              }`}
-                            >
-                              <div className="font-semibold truncate">{apt.customerName}</div>
-                              <div className="text-[10px] text-[#737B75] truncate">{apt.time} • {apt.type}</div>
-                            </div>
-                          ))}
+                          {dayAppointments.map(apt => {
+                            const effectiveStatus = getEffectiveStatus(apt);
+                            return (
+                              <div
+                                key={apt.id}
+                                onClick={e => {
+                                  e.stopPropagation();
+                                  setSelectedApt(apt);
+                                }}
+                                className={`p-1.5 rounded border text-[11px] font-medium leading-tight truncate mb-1 shadow-xs transition-transform hover:scale-[1.02] cursor-pointer ${
+                                  effectiveStatus === 'completed'
+                                    ? 'bg-[#EAF5EF] border-[#087F5B]/30 text-[#075C46]'
+                                    : effectiveStatus === 'in_progress'
+                                    ? 'bg-[#FBF4E8] border-[#B7791F]/40 text-[#8A5A12] border-l-2 border-l-[#B7791F]'
+                                    : effectiveStatus === 'no_show'
+                                    ? 'bg-[#FAEEEE] border-[#C44D4D]/30 text-[#9B2C2C]'
+                                    : effectiveStatus === 'cancelled'
+                                    ? 'bg-[#F5F6F4] text-[#737B75] line-through'
+                                    : 'bg-white border-[#087F5B]/50 text-[#171C19] border-l-2 border-l-[#087F5B]'
+                                }`}
+                              >
+                                <div className="font-semibold truncate">{apt.customerName}</div>
+                                <div className="text-[10px] text-[#737B75] truncate">
+                                  {apt.time} • {effectiveStatus === 'in_progress' ? 'In Progress' : apt.type}
+                                </div>
+                              </div>
+                            );
+                          })}
                         </div>
                       );
                     })}
@@ -893,25 +954,32 @@ export default function Meetings() {
 
                     {/* Compact appointment chips */}
                     <div className="space-y-1">
-                      {dayAppointments.slice(0, 2).map(apt => (
-                        <div
-                          key={apt.id}
-                          onClick={e => {
-                            e.stopPropagation();
-                            setSelectedApt(apt);
-                          }}
-                          className={`p-1 rounded text-[10px] font-medium truncate border shadow-2xs ${
-                            apt.status === 'completed'
-                              ? 'bg-[#EAF5EF] border-[#087F5B]/30 text-[#075C46]'
-                              : apt.status === 'cancelled'
-                              ? 'bg-[#F5F6F4] text-[#737B75] line-through'
-                              : 'bg-white border-[#E8ECE8] text-[#171C19]'
-                          }`}
-                        >
-                          <span className="font-semibold mr-1">{apt.time}</span>
-                          <span className="truncate">{apt.customerName}</span>
-                        </div>
-                      ))}
+                      {dayAppointments.slice(0, 2).map(apt => {
+                        const effectiveStatus = getEffectiveStatus(apt);
+                        return (
+                          <div
+                            key={apt.id}
+                            onClick={e => {
+                              e.stopPropagation();
+                              setSelectedApt(apt);
+                            }}
+                            className={`p-1 rounded text-[10px] font-medium truncate border shadow-2xs ${
+                              effectiveStatus === 'completed'
+                                ? 'bg-[#EAF5EF] border-[#087F5B]/30 text-[#075C46]'
+                                : effectiveStatus === 'in_progress'
+                                ? 'bg-[#FBF4E8] border-[#B7791F]/40 text-[#8A5A12]'
+                                : effectiveStatus === 'no_show'
+                                ? 'bg-[#FAEEEE] border-[#C44D4D]/30 text-[#9B2C2C]'
+                                : effectiveStatus === 'cancelled'
+                                ? 'bg-[#F5F6F4] text-[#737B75] line-through'
+                                : 'bg-white border-[#E8ECE8] text-[#171C19]'
+                            }`}
+                          >
+                            <span className="font-semibold mr-1">{apt.time}</span>
+                            <span className="truncate">{apt.customerName}</span>
+                          </div>
+                        );
+                      })}
                       {dayAppointments.length > 2 && (
                         <span className="text-[10px] text-[#087F5B] font-medium block pl-1">
                           +{dayAppointments.length - 2} more
@@ -1010,16 +1078,32 @@ export default function Meetings() {
                       </td>
                       <td>
                         <StatusBadge
-                          status={isAppointmentRescheduled(apt, state.activities) ? 'rescheduled' : apt.status}
+                          status={
+                            isAppointmentRescheduled(apt, state.activities, nowMs)
+                              ? 'rescheduled'
+                              : getEffectiveStatus(apt)
+                          }
                         />
                       </td>
                       <td className="text-right" onClick={e => e.stopPropagation()}>
-                        <button
-                          onClick={() => setSelectedApt(apt)}
-                          className="btn-secondary text-xs py-1 px-2.5"
-                        >
-                          View
-                        </button>
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          {(getEffectiveStatus(apt) === 'in_progress' || getEffectiveStatus(apt) === 'upcoming') && (
+                            <button
+                              onClick={() =>
+                                handleUpdateStatus(apt, 'completed', 'Consultation finished successfully.')
+                              }
+                              className="btn-primary text-xs py-1 px-2.5 bg-[#087F5B] hover:bg-[#075C46]"
+                            >
+                              Complete
+                            </button>
+                          )}
+                          <button
+                            onClick={() => setSelectedApt(apt)}
+                            className="btn-secondary text-xs py-1 px-2.5"
+                          >
+                            View
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -1283,9 +1367,9 @@ export default function Meetings() {
               </div>
               <StatusBadge
                 status={
-                  isAppointmentRescheduled(activeSelectedApt, state.activities)
+                  isAppointmentRescheduled(activeSelectedApt, state.activities, nowMs)
                     ? 'rescheduled'
-                    : activeSelectedApt.status
+                    : (activeSelectedStatus || activeSelectedApt.status)
                 }
               />
             </div>
@@ -1319,10 +1403,19 @@ export default function Meetings() {
               </div>
             )}
 
+            {activeSelectedStatus === 'in_progress' && (
+              <div className="p-3 rounded-lg bg-[#FBF4E8] border border-[#B7791F]/25 text-xs text-[#8A5A12] flex items-center gap-2">
+                <Clock size={14} className="shrink-0" />
+                <span>
+                  This appointment&apos;s scheduled time has been reached or passed. Mark it completed once finished, or reschedule / mark no-show.
+                </span>
+              </div>
+            )}
+
             {/* Actions */}
             <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[#EDF0ED]">
               <div className="flex flex-wrap items-center gap-2">
-                {activeSelectedApt.status === 'upcoming' && (
+                {(activeSelectedStatus === 'upcoming' || activeSelectedStatus === 'in_progress') && (
                   <>
                     <button
                       onClick={() => handleUpdateStatus(activeSelectedApt, 'completed', 'Consultation finished successfully.')}
@@ -1353,7 +1446,7 @@ export default function Meetings() {
                     </button>
                   </>
                 )}
-                {(activeSelectedApt.status === 'cancelled' || activeSelectedApt.status === 'no_show') && (
+                {(activeSelectedStatus === 'cancelled' || activeSelectedStatus === 'no_show') && (
                   <button
                     onClick={() => {
                       setRescheduleData({ date: activeSelectedApt.date, time: activeSelectedApt.time });

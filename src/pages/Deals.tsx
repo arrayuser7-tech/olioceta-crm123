@@ -44,6 +44,9 @@ import {
   resolveDealPhone,
   doesAppointmentBelongToLead,
 } from '@/utils/entityMatching';
+import { api } from '@/api/client';
+import WonDealInvoicePrompt from '@/components/invoices/WonDealInvoicePrompt';
+import InvoiceBuilderModal from '@/components/invoices/InvoiceBuilderModal';
 
 export default function Deals() {
   const { state, dispatch } = useCRM();
@@ -62,6 +65,9 @@ export default function Deals() {
 
   const [selectedDeal, setSelectedDeal] = useState<Deal | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [wonPromptDeal, setWonPromptDeal] = useState<Deal | null>(null);
+  const [invoiceDeal, setInvoiceDeal] = useState<Deal | null>(null);
+  const [invoiceDecisionBusy, setInvoiceDecisionBusy] = useState(false);
 
   // Decision Modal Sub-states: 'view' | 'confirm_won' | 'edit_won' | 'confirm_lost'
   const [decisionMode, setDecisionMode] = useState<'view' | 'confirm_won' | 'edit_won' | 'confirm_lost'>('view');
@@ -152,6 +158,7 @@ export default function Deals() {
     e.preventDefault();
     if (!selectedDeal) return;
 
+    const wasAlreadyWon = selectedDeal.status === 'won';
     const val = Number(contractValueInput) || 0;
     const updated: Deal = {
       ...selectedDeal,
@@ -166,6 +173,10 @@ export default function Deals() {
     setDecisionMode('view');
     playSound('pipeline.dealWon');
     setToastMessage(`Deal for ${updated.customerName} saved as WON (${fmt(updated.contractValue)})`);
+
+    if (!wasAlreadyWon) {
+      setWonPromptDeal(updated);
+    }
   };
 
   // Mark Deal as Lost
@@ -302,6 +313,9 @@ export default function Deals() {
     setToastMessage(
       `New deal created for ${createdDeal.customerName} (${createdDeal.status === 'won' ? fmt(createdDeal.contractValue) : createdDeal.status})`
     );
+    if (isWon) {
+      setWonPromptDeal(createdDeal);
+    }
   };
 
   if (isInvalidRouteTab) {
@@ -1059,6 +1073,44 @@ export default function Deals() {
             </div>
           </form>
         </Modal>
+      )}
+
+      {/* Won Deal -> Invoice Prompt */}
+      <WonDealInvoicePrompt
+        deal={wonPromptDeal}
+        currency={state.settings.currency || 'USD'}
+        isBusy={invoiceDecisionBusy}
+        onGenerate={(deal) => {
+          setWonPromptDeal(null);
+          setSelectedDeal(null);
+          setInvoiceDeal(deal);
+        }}
+        onIgnore={async (deal) => {
+          setInvoiceDecisionBusy(true);
+          try {
+            await api.setDealInvoiceDecision(deal.id, 'ignored');
+            setToastMessage(`Invoice skipped for now for ${deal.customerName}. You can generate one anytime from Leads or Invoices.`);
+          } catch {
+            // Deal may still be syncing; keep UX non-blocking
+            setToastMessage(`Invoice skipped for now for ${deal.customerName}.`);
+          } finally {
+            setInvoiceDecisionBusy(false);
+            setWonPromptDeal(null);
+          }
+        }}
+      />
+
+      {/* Conversational Invoice Builder & Receipt Preview */}
+      {invoiceDeal && (
+        <InvoiceBuilderModal
+          open={!!invoiceDeal}
+          onClose={() => setInvoiceDeal(null)}
+          deal={invoiceDeal}
+          lead={state.leads.find(l => l.id === invoiceDeal.leadId) || null}
+          onIssued={(issued) => {
+            setToastMessage(`Invoice ${issued.invoiceNumber} issued for ${invoiceDeal.customerName}.`);
+          }}
+        />
       )}
 
       {/* Toast Notification */}

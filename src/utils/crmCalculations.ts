@@ -1,5 +1,6 @@
-import type { Appointment, Call, Conversation, Deal, Lead } from '@/types';
+import type { Appointment, Call, Conversation, Deal, Invoice, Lead } from '@/types';
 import { parseLocalDate } from './dateFilters';
+import { roundMoney } from './invoiceUtils';
 import {
   doesAppointmentBelongToLead,
   doesCallBelongToLead,
@@ -27,6 +28,69 @@ export function getTotalWonRevenue(deals: Deal[]): number {
   }
 
   return total;
+}
+
+/**
+ * Returns deduplicated paid invoices. Only status === 'paid' invoices contribute to revenue.
+ */
+export function getPaidInvoices(invoices: Pick<Invoice, 'id' | 'status' | 'dealId' | 'totalAmount' | 'paidAt' | 'issueDate'>[]): Pick<Invoice, 'id' | 'status' | 'dealId' | 'totalAmount' | 'paidAt' | 'issueDate'>[] {
+  const seenIds = new Set<string>();
+  const paid: Pick<Invoice, 'id' | 'status' | 'dealId' | 'totalAmount' | 'paidAt' | 'issueDate'>[] = [];
+  for (const inv of invoices) {
+    if (inv.status === 'paid' && !seenIds.has(inv.id)) {
+      seenIds.add(inv.id);
+      paid.push(inv);
+    }
+  }
+  return paid;
+}
+
+/**
+ * Returns effective revenue entries formatted as won Deal objects so chart builders
+ * and KPI calculators seamlessly include paid invoices without double-counting linked won deals.
+ *
+ * Rule:
+ * - Every paid invoice contributes its `totalAmount` dated by `paidAt` (fallback: `issueDate`).
+ * - Every won deal contributes its `contractValue` ONLY if no paid invoice references its `dealId`.
+ * - Draft, issued, overdue, and cancelled invoices contribute 0.
+ */
+export function buildEffectiveRevenueDeals(
+  deals: Deal[],
+  invoices: Pick<Invoice, 'id' | 'status' | 'dealId' | 'totalAmount' | 'paidAt' | 'issueDate'>[],
+): Deal[] {
+  const paidInvoices = getPaidInvoices(invoices);
+  const paidDealIds = new Set<string>();
+  for (const inv of paidInvoices) {
+    if (inv.dealId) paidDealIds.add(inv.dealId);
+  }
+
+  const uninvoicedWonDeals = getWonDeals(deals).filter(d => !paidDealIds.has(d.id));
+  const invoiceEntries: Deal[] = paidInvoices.map(inv => {
+    const revDate = (inv.paidAt ? inv.paidAt.slice(0, 10) : '') || inv.issueDate;
+    return {
+      id: `inv:${inv.id}`,
+      leadId: '',
+      customerName: 'Paid Invoice',
+      status: 'won',
+      contractValue: Number(inv.totalAmount) || 0,
+      potentialValue: Number(inv.totalAmount) || 0,
+      createdDate: revDate,
+      closedDate: revDate,
+    };
+  });
+
+  return [...uninvoicedWonDeals, ...invoiceEntries];
+}
+
+/**
+ * Calculates total revenue across won deals and paid invoices without double-counting.
+ */
+export function getTotalCombinedRevenue(
+  deals: Deal[],
+  invoices: Pick<Invoice, 'id' | 'status' | 'dealId' | 'totalAmount' | 'paidAt' | 'issueDate'>[],
+): number {
+  const effective = buildEffectiveRevenueDeals(deals, invoices);
+  return roundMoney(effective.reduce((sum, entry) => sum + (Number(entry.contractValue) || 0), 0));
 }
 
 /**

@@ -40,7 +40,7 @@ export interface Lead {
   deletedAt?: string;
 }
 
-export type AppointmentStatus = 'upcoming' | 'completed' | 'cancelled' | 'no_show';
+export type AppointmentStatus = 'upcoming' | 'in_progress' | 'completed' | 'cancelled' | 'no_show';
 
 export interface Appointment {
   id: string;
@@ -69,6 +69,8 @@ export interface Appointment {
 
 export type DealStatus = 'pending' | 'won' | 'lost';
 
+export type InvoiceDecision = 'pending' | 'generated' | 'ignored';
+
 export interface Deal {
   id: string;
   leadId: string;
@@ -83,8 +85,74 @@ export interface Deal {
   closedDate?: string;
   followUpDate?: string;
   potentialValue?: number;
+  invoiceDecision?: InvoiceDecision;
+  invoiceDecisionAt?: string;
   isDeleted?: boolean;
   deletedAt?: string;
+}
+
+export type InvoiceStatus = 'draft' | 'issued' | 'paid' | 'overdue' | 'cancelled';
+export type InvoiceBillingType = 'one_time' | 'recurring';
+export type InvoiceRecurringInterval = 'weekly' | 'monthly' | 'quarterly' | 'yearly';
+
+export interface InvoiceItem {
+  id?: string;
+  invoiceId?: string;
+  position: number;
+  description: string;
+  quantity: number;
+  unitPrice: number;
+  total: number;
+  createdAt?: string;
+}
+
+export interface InvoiceCustomerSnapshot {
+  name: string;
+  phone?: string;
+  email?: string;
+  companyName?: string;
+  billingAddress?: string;
+}
+
+export interface InvoiceIssuerSnapshot {
+  businessName: string;
+  logoUrl?: string;
+  phone?: string;
+  email?: string;
+  address?: string;
+  taxId?: string;
+}
+
+export interface Invoice {
+  id: string;
+  leadId?: string | null;
+  dealId?: string | null;
+  replacesInvoiceId?: string | null;
+  invoiceNumber?: string | null;
+  issueIdempotencyKey?: string | null;
+  status: InvoiceStatus;
+  currency: string;
+  subtotal: number;
+  taxRate: number;
+  taxAmount: number;
+  discountAmount: number;
+  totalAmount: number;
+  billingType: InvoiceBillingType;
+  recurringInterval?: InvoiceRecurringInterval | null;
+  issueDate: string;
+  dueDate: string;
+  paymentTerms?: string | null;
+  customerSnapshot: InvoiceCustomerSnapshot;
+  issuerSnapshot: InvoiceIssuerSnapshot;
+  notes?: string | null;
+  cancellationReason?: string | null;
+  pdfStoragePath?: string | null;
+  issuedAt?: string | null;
+  paidAt?: string | null;
+  cancelledAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  items: InvoiceItem[];
 }
 
 export type CallOutcome = 'answered' | 'no_answer' | 'busy' | 'failed' | 'voicemail' | 'rejected' | 'transferred';
@@ -293,6 +361,8 @@ export interface BusinessSettings {
   logoUrl?: string;
   industry: string;
   phone: string;
+  email?: string;
+  taxId?: string;
   address: string;
   timezone: string;
   currency: string;

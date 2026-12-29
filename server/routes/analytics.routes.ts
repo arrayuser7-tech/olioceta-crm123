@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { db } from '../db';
+import { db, supabase } from '../db';
 import { requireAnyAuth } from '../middleware/auth';
 import {
   doesAppointmentBelongToLead,
@@ -7,21 +7,49 @@ import {
   doesConversationBelongToLead,
   doesDealBelongToLead,
 } from '../../src/utils/entityMatching';
+import { buildEffectiveRevenueDeals, getTotalWonRevenue } from '../../src/utils/crmCalculations';
+import { getEffectiveAppointmentStatus } from '../../src/utils/appointmentLifecycle';
+import type { Invoice } from '../../src/types';
+
+async function fetchPaidInvoiceRevenueRows(): Promise<Pick<Invoice, 'id' | 'status' | 'dealId' | 'totalAmount' | 'paidAt' | 'issueDate'>[]> {
+  if (!supabase) return [];
+  try {
+    const { data, error } = await supabase
+      .from('invoices')
+      .select('id, status, deal_id, total_amount, paid_at, issue_date')
+      .eq('status', 'paid');
+    if (error || !data) return [];
+    return data.map((row: any) => ({
+      id: row.id,
+      status: row.status,
+      dealId: row.deal_id || null,
+      totalAmount: Number(row.total_amount ?? 0),
+      paidAt: row.paid_at || null,
+      issueDate: row.issue_date,
+    }));
+  } catch {
+    return [];
+  }
+}
 
 const router = Router();
 
 // Overview KPIs and charts endpoint
 router.get('/overview', requireAnyAuth(['all']), async (_req, res) => {
   try {
-    const leads = await db.getLeads();
-    const deals = await db.getDeals();
-    const appointments = await db.getAppointments();
-    const costs = await db.getCosts();
+    const [leads, deals, appointments, costs, paidInvoices] = await Promise.all([
+      db.getLeads(),
+      db.getDeals(),
+      db.getAppointments(),
+      db.getCosts(),
+      fetchPaidInvoiceRevenueRows(),
+    ]);
 
     const wonDeals = deals.filter(d => d.status === 'won');
     const pendingDeals = deals.filter(d => d.status === 'pending');
+    const effectiveRevenueDeals = buildEffectiveRevenueDeals(deals, paidInvoices);
 
-    const wonRevenue = wonDeals.reduce((sum, d) => sum + (d.contractValue || 0), 0);
+    const wonRevenue = getTotalWonRevenue(effectiveRevenueDeals);
     const pendingPipeline = pendingDeals.reduce((sum, d) => sum + (d.potentialValue || d.contractValue || 0), 0);
     const dealsWonCount = wonDeals.length;
     const leadsCount = leads.length;
@@ -35,13 +63,13 @@ router.get('/overview', requireAnyAuth(['all']), async (_req, res) => {
     }
     const leadSources = Object.entries(sourceMap).map(([name, value]) => ({ name, value }));
 
-    // Monthly revenue trend strictly based on actual stored closed deals
+    // Monthly revenue trend from closed-won deals and paid invoices (no double-counting)
     const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     const currentMonthIdx = new Date().getMonth();
     const revenueTrend = months.slice(0, currentMonthIdx + 1).map((m, idx) => {
       const monthStr = `${new Date().getFullYear()}-${String(idx + 1).padStart(2, '0')}`;
-      const rev = deals
-        .filter(d => d.status === 'won' && d.closedDate && d.closedDate.startsWith(monthStr))
+      const rev = effectiveRevenueDeals
+        .filter(d => d.closedDate && d.closedDate.startsWith(monthStr))
         .reduce((sum, d) => sum + (d.contractValue || 0), 0);
       return { month: m, revenue: rev };
     });
@@ -54,9 +82,11 @@ router.get('/overview', requireAnyAuth(['all']), async (_req, res) => {
       category: c.category,
     }));
 
-    // Upcoming appointments
+    // Upcoming appointments (strictly scheduled after current time)
+    const nowMs = Date.now();
     const upcoming = appointments
-      .filter(a => a.status === 'upcoming')
+      .filter(a => getEffectiveAppointmentStatus(a, nowMs) === 'upcoming')
+      .map(a => ({ ...a, status: getEffectiveAppointmentStatus(a, nowMs) }))
       .slice(0, 3);
 
     // Recent leads (last 24 hours)
@@ -88,17 +118,19 @@ router.get('/overview', requireAnyAuth(['all']), async (_req, res) => {
 // Full Analytics endpoint — strictly derived from operational page records (Meetings, Deals, Calls, Messages, Leads)
 router.get('/analytics', requireAnyAuth(['all']), async (_req, res) => {
   try {
-    const [leads, appointments, deals, costs, calls, conversations] = await Promise.all([
+    const [leads, appointments, deals, costs, calls, conversations, paidInvoices] = await Promise.all([
       db.getLeads(),
       db.getAppointments(),
       db.getDeals(),
       db.getCosts(),
       db.getCalls(),
       db.getConversations(),
+      fetchPaidInvoiceRevenueRows(),
     ]);
 
     const wonDeals = deals.filter(d => d.status === 'won');
-    const totalWonRevenue = wonDeals.reduce((sum, d) => sum + (d.contractValue || 0), 0);
+    const effectiveRevenueDeals = buildEffectiveRevenueDeals(deals, paidInvoices);
+    const totalWonRevenue = getTotalWonRevenue(effectiveRevenueDeals);
     const totalCosts = costs.reduce((sum, c) => sum + (c.amount || 0), 0);
 
     // Funnel counts strictly derived from operational pages (NEVER pipelineStage/stageHistory)

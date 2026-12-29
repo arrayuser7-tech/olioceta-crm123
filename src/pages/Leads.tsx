@@ -32,8 +32,15 @@ import {
   X,
   FileCheck,
   PhoneCall,
+  FileText,
+  CheckCircle2,
+  Pencil,
 } from 'lucide-react';
-import type { Lead, LeadSource, LeadStatus, LeadTemperature } from '@/types';
+import type { Invoice, Lead, LeadSource, LeadStatus, LeadTemperature } from '@/types';
+import { api } from '@/api/client';
+import { formatDisplayDate, formatInvoiceMoney } from '@/utils/invoiceUtils';
+import InvoiceBuilderModal from '@/components/invoices/InvoiceBuilderModal';
+import MarkPaidConfirmDialog from '@/components/invoices/MarkPaidConfirmDialog';
 import { playSound } from '@/services/audio/AudioManager';
 import { useReactiveNow, filterLeadsByPeriod, getDateRange } from '@/utils/dateFilters';
 import {
@@ -105,6 +112,37 @@ export default function Leads() {
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [leadToDelete, setLeadToDelete] = useState<Lead | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [leadInvoicesLoading, setLeadInvoicesLoading] = useState(false);
+  const [invoiceBuilderOpen, setInvoiceBuilderOpen] = useState(false);
+  const [editingLeadDraft, setEditingLeadDraft] = useState<Invoice | null>(null);
+  const [markPaidTarget, setMarkPaidTarget] = useState<Invoice | null>(null);
+  const [invoiceBusy, setInvoiceBusy] = useState(false);
+
+  const leadInvoices = useMemo(
+    () => (selectedLead?.id ? state.invoices.filter(inv => inv.leadId === selectedLead.id) : []),
+    [state.invoices, selectedLead?.id],
+  );
+
+  const loadLeadInvoices = async (leadId: string) => {
+    if (leadInvoices.length === 0) setLeadInvoicesLoading(true);
+    try {
+      const data = await api.getInvoices({ leadId });
+      for (const inv of data) {
+        dispatch({ type: 'UPSERT_INVOICE', invoice: inv });
+      }
+    } catch {
+      // keep existing CRMContext invoices
+    } finally {
+      setLeadInvoicesLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (selectedLead?.id) {
+      void loadLeadInvoices(selectedLead.id);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedLead?.id]);
 
   // New lead form state
   const [newLead, setNewLead] = useState<{
@@ -806,6 +844,108 @@ export default function Leads() {
               </div>
             </div>
 
+            {/* Invoice History Section */}
+            <div className="border border-surface-200/70 rounded-xl p-4 space-y-3 bg-white">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-surface-500 flex items-center gap-1.5">
+                  <FileText size={14} className="text-[#087F5B]" />
+                  Invoice History ({leadInvoices.length})
+                </h4>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingLeadDraft(null);
+                    setInvoiceBuilderOpen(true);
+                  }}
+                  className="btn-primary text-xs py-1.5 px-3"
+                >
+                  <Plus size={13} /> Generate Invoice
+                </button>
+              </div>
+
+              {leadInvoicesLoading ? (
+                <p className="text-xs text-surface-400">Loading invoices...</p>
+              ) : leadInvoices.length === 0 ? (
+                <p className="text-xs text-surface-400 italic">
+                  No invoices created for this lead yet.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {leadInvoices.map(inv => (
+                    <div
+                      key={inv.id}
+                      className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-surface-50 border border-surface-200/60 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono font-semibold text-surface-900">
+                            {inv.invoiceNumber || 'Draft (unassigned)'}
+                          </span>
+                          <StatusBadge status={inv.status} />
+                        </div>
+                        <p className="text-[11px] text-surface-500 mt-0.5">
+                          Issued {formatDisplayDate(inv.issueDate)} · Due {formatDisplayDate(inv.dueDate)}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono font-bold text-surface-900">
+                          {formatInvoiceMoney(inv.totalAmount, inv.currency)}
+                        </span>
+                        {inv.status === 'draft' ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingLeadDraft(inv);
+                              setInvoiceBuilderOpen(true);
+                            }}
+                            className="p-1.5 rounded-md text-surface-500 hover:text-primary-600 hover:bg-white border border-transparent hover:border-surface-200"
+                            title="Continue Draft"
+                          >
+                            <Pencil size={13} />
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  const blob = await api.fetchInvoicePdfBlob(inv.id, true);
+                                  const url = URL.createObjectURL(blob);
+                                  const a = document.createElement('a');
+                                  a.href = url;
+                                  a.download = `${inv.invoiceNumber || 'invoice'}.pdf`;
+                                  document.body.appendChild(a);
+                                  a.click();
+                                  document.body.removeChild(a);
+                                  setTimeout(() => URL.revokeObjectURL(url), 1000);
+                                } catch (err: any) {
+                                  setToastMessage(err?.message || 'Unable to download PDF.');
+                                }
+                              }}
+                              className="p-1.5 rounded-md text-surface-500 hover:text-primary-600 hover:bg-white border border-transparent hover:border-surface-200"
+                              title="Download PDF"
+                            >
+                              <Download size={13} />
+                            </button>
+                            {(inv.status === 'issued' || inv.status === 'overdue') && (
+                              <button
+                                type="button"
+                                onClick={() => setMarkPaidTarget(inv)}
+                                className="p-1.5 rounded-md text-[#087F5B] hover:bg-[#EAF5EF]"
+                                title="Mark Paid"
+                              >
+                                <CheckCircle2 size={13} />
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
             {/* Footer Buttons */}
             <div className="flex justify-between items-center pt-4 border-t border-surface-100">
               <button
@@ -945,6 +1085,43 @@ export default function Leads() {
         message={`Are you sure you want to delete ${leadToDelete?.name}? This action cannot be undone.`}
         confirmLabel="Delete"
         variant="danger"
+      />
+
+      {/* Invoice Builder for Selected Lead */}
+      {selectedLead && invoiceBuilderOpen && (
+        <InvoiceBuilderModal
+          open={invoiceBuilderOpen}
+          onClose={() => {
+            setInvoiceBuilderOpen(false);
+            setEditingLeadDraft(null);
+          }}
+          lead={selectedLead}
+          existingDraft={editingLeadDraft}
+          onSaved={() => {}}
+          onIssued={(issued) => {
+            setToastMessage(`Invoice ${issued.invoiceNumber} issued.`);
+          }}
+        />
+      )}
+
+      {/* Permanent Mark Paid Confirmation */}
+      <MarkPaidConfirmDialog
+        invoice={markPaidTarget}
+        isBusy={invoiceBusy}
+        onConfirm={async (inv) => {
+          setInvoiceBusy(true);
+          try {
+            const updated = await api.markInvoicePaid(inv.id);
+            dispatch({ type: 'UPSERT_INVOICE', invoice: updated });
+            setMarkPaidTarget(null);
+            setToastMessage(`Invoice ${updated.invoiceNumber} marked as Paid.`);
+          } catch (err: any) {
+            setToastMessage(err?.message || 'Failed to mark invoice as paid.');
+          } finally {
+            setInvoiceBusy(false);
+          }
+        }}
+        onClose={() => setMarkPaidTarget(null)}
       />
 
       {/* Toast Notification */}

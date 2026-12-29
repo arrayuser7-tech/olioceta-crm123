@@ -78,13 +78,13 @@ export function Modal({ open, onClose, title, children, size = 'md' }: ModalProp
   return (
     <div
       ref={overlayRef}
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/30 backdrop-blur-xs animate-in fade-in duration-150"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/35"
       onClick={(e) => {
         if (e.target === overlayRef.current) handleRequestClose();
       }}
     >
-      <div className={`bg-white rounded-xl shadow-[0_12px_36px_rgba(23,28,25,0.12)] border border-[#E8ECE8] w-full ${sizeClass} max-h-[90vh] flex flex-col`}>
-        <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#EDF0ED]">
+      <div className={`bg-white rounded-xl shadow-[0_14px_40px_rgba(23,28,25,0.16)] border border-[#E8ECE8] w-full ${sizeClass} max-h-[94vh] flex flex-col`}>
+        <div className="flex items-center justify-between px-4 sm:px-5 py-2.5 sm:py-3 border-b border-[#EDF0ED]">
           <h3 className="text-base font-semibold text-[#171C19] tracking-tight">{title}</h3>
           <button
             onClick={handleRequestClose}
@@ -93,7 +93,7 @@ export function Modal({ open, onClose, title, children, size = 'md' }: ModalProp
             <X size={18} />
           </button>
         </div>
-        <div className="px-5 py-4 overflow-y-auto flex-1">
+        <div className="px-4 sm:px-5 py-3 overflow-y-auto flex-1">
           {children}
         </div>
       </div>
@@ -124,6 +124,7 @@ const statusColors: Record<string, string> = {
   pending: 'bg-[#FBF4E8] text-[#B7791F] border border-[#B7791F]/20',
   // Appointment
   upcoming: 'bg-[#EEF3F8] text-[#4778A8] border border-[#4778A8]/20',
+  in_progress: 'bg-[#FBF4E8] text-[#B7791F] border border-[#B7791F]/25',
   rescheduled: 'bg-[#EEF3F8] text-[#2C6291] border border-[#2C6291]/25',
   completed: 'bg-[#EAF5EF] text-[#087F5B] border border-[#087F5B]/20',
   no_show: 'bg-[#FAEEEE] text-[#C44D4D] border border-[#C44D4D]/20',
@@ -139,6 +140,9 @@ const statusColors: Record<string, string> = {
   active: 'bg-[#EAF5EF] text-[#087F5B] border border-[#087F5B]/20',
   paused: 'bg-[#FBF4E8] text-[#B7791F] border border-[#B7791F]/20',
   draft: 'bg-[#F5F6F4] text-[#737B75] border border-[#E8ECE8]',
+  issued: 'bg-[#EEF3F8] text-[#2C6291] border border-[#2C6291]/20',
+  paid: 'bg-[#EAF5EF] text-[#087F5B] border border-[#087F5B]/20',
+  overdue: 'bg-[#FAEEEE] text-[#C44D4D] border border-[#C44D4D]/25',
   error: 'bg-[#FAEEEE] text-[#C44D4D] border border-[#C44D4D]/20',
   success: 'bg-[#EAF5EF] text-[#087F5B] border border-[#087F5B]/20',
 };

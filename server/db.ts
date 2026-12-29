@@ -7,8 +7,9 @@ import {
   normalizeCostCategory,
   type Lead, type LeadStatus, type Appointment, type Deal, type Call, type Conversation, type Message,
   type Campaign, type Automation, type CostEntry, type BusinessSettings, type ActivityEvent,
-  type OutboxEvent, type OutboxStatus,
+  type OutboxEvent, type OutboxStatus, type InvoiceDecision,
 } from '../src/types';
+import { getBusinessDateString } from '../src/utils/invoiceUtils';
 import { resolveLeadStatus } from '../src/utils/leadStatus';
 import { isNameAndPhoneMatch } from '../src/utils/entityMatching';
 
@@ -82,6 +83,8 @@ const localStore = {
     logoUrl: DEFAULT_BUSINESS_LOGO_URL,
     industry: '',
     phone: '',
+    email: '',
+    taxId: '',
     address: '',
     timezone: 'UTC',
     currency: 'USD',
@@ -176,6 +179,8 @@ export const db = {
               : data.logo_url,
           industry: data.industry,
           phone: data.phone,
+          email: data.email || '',
+          taxId: data.tax_id || '',
           address: data.address,
           timezone: data.timezone,
           currency: data.currency,
@@ -198,6 +203,8 @@ export const db = {
       if (patch.logoUrl !== undefined) updateData.logo_url = patch.logoUrl ?? '';
       if (patch.industry !== undefined) updateData.industry = patch.industry;
       if (patch.phone !== undefined) updateData.phone = patch.phone;
+      if (patch.email !== undefined) updateData.email = patch.email;
+      if (patch.taxId !== undefined) updateData.tax_id = patch.taxId;
       if (patch.address !== undefined) updateData.address = patch.address;
       if (patch.timezone !== undefined) updateData.timezone = patch.timezone;
       if (patch.currency !== undefined) updateData.currency = patch.currency;
@@ -813,6 +820,8 @@ export const db = {
           createdDate: r.created_date || '',
           closedDate: r.closed_date || undefined,
           followUpDate: r.follow_up_date || undefined,
+          invoiceDecision: (r.invoice_decision as InvoiceDecision) || 'pending',
+          invoiceDecisionAt: r.invoice_decision_at || undefined,
           isDeleted: r.is_deleted,
           deletedAt: r.deleted_at,
         }));
@@ -1324,5 +1333,172 @@ export const db = {
     }
     localStore.activities.unshift(activity);
     return activity;
+  },
+
+  // ─── Deals: Invoice Decision & Concurrent-Safe Appointment -> Pending Deal ───
+  async setDealInvoiceDecision(dealId: string, decision: InvoiceDecision): Promise<Deal | null> {
+    const nowIso = new Date().toISOString();
+    if (supabase) {
+      const { data, error } = await supabase
+        .from('deals')
+        .update({
+          invoice_decision: decision,
+          invoice_decision_at: nowIso,
+          updated_at: nowIso,
+        })
+        .eq('id', dealId)
+        .eq('is_deleted', false)
+        .select('*')
+        .maybeSingle();
+      if (error) throw error;
+      if (!data) return null;
+      return {
+        id: data.id,
+        leadId: data.lead_id || '',
+        appointmentId: data.appointment_id || undefined,
+        customerName: data.customer_name || 'Client',
+        customerPhone: data.customer_phone || undefined,
+        contractValue: Number(data.contract_value) || 0,
+        potentialValue: Number(data.potential_value || 0),
+        status: data.status || 'pending',
+        lossReason: data.loss_reason || undefined,
+        aiSummary: data.ai_summary || '',
+        createdDate: data.created_date || '',
+        closedDate: data.closed_date || undefined,
+        followUpDate: data.follow_up_date || undefined,
+        invoiceDecision: (data.invoice_decision as InvoiceDecision) || 'pending',
+        invoiceDecisionAt: data.invoice_decision_at || undefined,
+        isDeleted: data.is_deleted,
+        deletedAt: data.deleted_at,
+      };
+    }
+
+    const existing = localStore.deals.find(d => d.id === dealId && !d.isDeleted);
+    if (!existing) return null;
+    existing.invoiceDecision = decision;
+    existing.invoiceDecisionAt = nowIso;
+    return existing;
+  },
+
+  async ensurePendingDealForCompletedAppointment(
+    appointment: Appointment,
+  ): Promise<{ deal: Deal; created: boolean }> {
+    const settings = await this.getSettings();
+    const todayLocal = getBusinessDateString(settings.timezone);
+    const nowIso = new Date().toISOString();
+
+    const mapRow = (r: any): Deal => ({
+      id: r.id,
+      leadId: r.lead_id || '',
+      appointmentId: r.appointment_id || undefined,
+      customerName: r.customer_name || 'Client',
+      customerPhone: r.customer_phone || undefined,
+      contractValue: Number(r.contract_value) || 0,
+      potentialValue: Number(r.potential_value || 0),
+      status: r.status || 'pending',
+      lossReason: r.loss_reason || undefined,
+      aiSummary: r.ai_summary || '',
+      createdDate: r.created_date || todayLocal,
+      closedDate: r.closed_date || undefined,
+      followUpDate: r.follow_up_date || undefined,
+      invoiceDecision: (r.invoice_decision as InvoiceDecision) || 'pending',
+      invoiceDecisionAt: r.invoice_decision_at || undefined,
+      isDeleted: r.is_deleted,
+      deletedAt: r.deleted_at,
+    });
+
+    const linkDealToAppointment = async (dealId: string) => {
+      if (supabase) {
+        await supabase
+          .from('appointments')
+          .update({ deal_id: dealId, updated_at: nowIso })
+          .eq('id', appointment.id);
+      }
+      const localApt = localStore.appointments.find(a => a.id === appointment.id);
+      if (localApt) localApt.dealId = dealId;
+      appointment.dealId = dealId;
+    };
+
+    if (supabase) {
+      // 1. Check existing active deal linked to this appointment
+      const { data: existingRow } = await supabase
+        .from('deals')
+        .select('*')
+        .eq('appointment_id', appointment.id)
+        .eq('is_deleted', false)
+        .maybeSingle();
+
+      if (existingRow) {
+        await linkDealToAppointment(existingRow.id);
+        return { deal: mapRow(existingRow), created: false };
+      }
+
+      // 2. Insert new pending deal; handle 23505 race condition from uq_deals_appointment_id_active
+      const newDealId = `deal-${crypto.randomUUID().replace(/-/g, '')}`;
+      const { data: insertedRow, error: insertError } = await supabase
+        .from('deals')
+        .insert({
+          id: newDealId,
+          lead_id: appointment.leadId && appointment.leadId.startsWith('lead-') ? appointment.leadId : null,
+          appointment_id: appointment.id,
+          customer_name: appointment.customerName || 'Client',
+          customer_phone: appointment.customerPhone || null,
+          contract_value: 0,
+          potential_value: 0,
+          status: 'pending',
+          ai_summary: `Pending deal created automatically from completed appointment (${appointment.type || 'Consultation'} on ${appointment.date}).`,
+          created_date: todayLocal,
+          invoice_decision: 'pending',
+          is_deleted: false,
+          updated_at: nowIso,
+        })
+        .select('*')
+        .single();
+
+      if (insertError) {
+        if ((insertError as any).code === '23505') {
+          const { data: racedRow, error: raceFetchError } = await supabase
+            .from('deals')
+            .select('*')
+            .eq('appointment_id', appointment.id)
+            .eq('is_deleted', false)
+            .single();
+          if (raceFetchError) throw raceFetchError;
+          await linkDealToAppointment(racedRow.id);
+          return { deal: mapRow(racedRow), created: false };
+        }
+        throw insertError;
+      }
+
+      await linkDealToAppointment(insertedRow.id);
+      return { deal: mapRow(insertedRow), created: true };
+    }
+
+    // Local in-memory fallback
+    const existingLocal = localStore.deals.find(
+      d => d.appointmentId === appointment.id && !d.isDeleted,
+    );
+    if (existingLocal) {
+      await linkDealToAppointment(existingLocal.id);
+      return { deal: existingLocal, created: false };
+    }
+
+    const createdLocal: Deal = {
+      id: `deal-${crypto.randomUUID().replace(/-/g, '')}`,
+      leadId: appointment.leadId || '',
+      appointmentId: appointment.id,
+      customerName: appointment.customerName || 'Client',
+      customerPhone: appointment.customerPhone || undefined,
+      contractValue: 0,
+      potentialValue: 0,
+      status: 'pending',
+      aiSummary: `Pending deal created automatically from completed appointment (${appointment.type || 'Consultation'} on ${appointment.date}).`,
+      createdDate: todayLocal,
+      invoiceDecision: 'pending',
+      isDeleted: false,
+    };
+    localStore.deals.unshift(createdLocal);
+    await linkDealToAppointment(createdLocal.id);
+    return { deal: createdLocal, created: true };
   },
 };

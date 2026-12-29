@@ -1,5 +1,6 @@
 import type { Appointment, Deal, Lead, LeadStatus } from '../types';
 import { doesAppointmentBelongToLead, doesDealBelongToLead } from './entityMatching';
+import { getEffectiveAppointmentStatus } from './appointmentLifecycle';
 
 export const LEAD_STATUS_OPTIONS: { value: LeadStatus; label: string }[] = [
   { value: 'new', label: 'New' },
@@ -90,12 +91,13 @@ export function resolveLeadStatus(
     if (latestDeal.status === 'lost') return 'lost';
   }
 
-  // 2. Appointments (booked / rescheduled -> 'booked', all cancelled -> 'cancelled')
+  // 2. Appointments (booked / in_progress / completed -> 'booked', all cancelled -> 'cancelled')
   const leadAppointments = appointments.filter(a => doesAppointmentBelongToLead(a, lead));
   if (leadAppointments.length > 0) {
-    const hasBookedAppointment = leadAppointments.some(
-      a => a.status === 'upcoming' || a.status === 'completed',
-    );
+    const hasBookedAppointment = leadAppointments.some(a => {
+      const effective = getEffectiveAppointmentStatus(a, nowMs);
+      return effective === 'upcoming' || effective === 'in_progress' || effective === 'completed';
+    });
     if (hasBookedAppointment) return 'booked';
 
     const hasCancelledAppointment = leadAppointments.some(a => a.status === 'cancelled');
