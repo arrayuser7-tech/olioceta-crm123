@@ -139,6 +139,7 @@ dist
 .env*
 !.env.example
 !.env.sample
+.dev.vars*
 *.pem
 *.key
 *.p12

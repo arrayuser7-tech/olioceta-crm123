@@ -14,7 +14,9 @@
     "seed:generate": "tsx server/generateSeedSql.ts",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "cf:dev": "npm run build && wrangler dev --test-scheduled",
+    "cf:deploy": "npm run build && wrangler deploy"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
@@ -39,6 +41,7 @@
     "tsx": "^4.23.15"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261225.1",
     "@tailwindcss/vite": "^4.3.5",
     "@types/bcryptjs": "^2.4.6",
     "@types/cors": "^2.8.19",
@@ -51,6 +54,7 @@
     "oxlint": "^1.90.0",
     "tailwindcss": "^4.3.5",
     "typescript": "~7.0.2",
-    "vite": "^8.3.6"
+    "vite": "^8.3.6",
+    "wrangler": "^4.177.0"
   }
 }

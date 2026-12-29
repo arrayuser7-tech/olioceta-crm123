@@ -9,6 +9,7 @@ import {
   recordFailedPinAttempt,
   clearPinLockout,
   getClientIp,
+  PinLockoutUnavailableError,
   requireSessionAuth,
   type AuthenticatedRequest,
 } from '../middleware/auth';
@@ -29,25 +30,47 @@ router.get('/branding', async (_req, res) => {
 });
 
 // Public login rate-limit status (so UI countdown survives page refresh)
-router.get('/auth/login-status', (req, res) => {
+router.get('/auth/login-status', async (req, res) => {
   const ip = getClientIp(req);
-  const status = checkPinLockout(ip);
-  return res.json({
-    locked: status.locked,
-    remainingSeconds: status.remainingSeconds,
-    remainingMinutes: status.remainingMinutes,
-    lockedUntil: status.lockedUntil,
-    attemptsRemaining: status.attemptsRemaining,
-    maxAttempts: status.maxAttempts,
-  });
+  try {
+    const status = await checkPinLockout(ip);
+    return res.json({
+      locked: status.locked,
+      remainingSeconds: status.remainingSeconds,
+      remainingMinutes: status.remainingMinutes,
+      lockedUntil: status.lockedUntil,
+      attemptsRemaining: status.attemptsRemaining,
+      maxAttempts: status.maxAttempts,
+    });
+  } catch (err) {
+    if (err instanceof PinLockoutUnavailableError) {
+      return res.status(503).json({
+        error: 'Login Temporarily Unavailable',
+        message: 'Security check failed. Please try again in a moment.',
+      });
+    }
+    return res.status(503).json({
+      error: 'Login Temporarily Unavailable',
+      message: 'Security check failed. Please try again in a moment.',
+    });
+  }
 });
 
 // Login with PIN
 router.post('/auth/login', async (req, res) => {
   const ip = getClientIp(req);
 
-  // Check lockout before PIN verification
-  const lockout = checkPinLockout(ip);
+  // Check lockout before PIN verification (fail-closed if check fails)
+  let lockout;
+  try {
+    lockout = await checkPinLockout(ip);
+  } catch {
+    return res.status(503).json({
+      error: 'Login Temporarily Unavailable',
+      message: 'Security check failed. Please try again in a moment.',
+    });
+  }
+
   if (lockout.locked) {
     res.setHeader('Retry-After', String(lockout.remainingSeconds));
     return res.status(429).json({
@@ -78,7 +101,7 @@ router.post('/auth/login', async (req, res) => {
     }
 
     if (!isMatch) {
-      const status = recordFailedPinAttempt(ip);
+      const status = await recordFailedPinAttempt(ip);
       if (status.locked) {
         res.setHeader('Retry-After', String(status.remainingSeconds));
         return res.status(429).json({
@@ -103,7 +126,7 @@ router.post('/auth/login', async (req, res) => {
     }
 
     // Success
-    clearPinLockout(ip);
+    await clearPinLockout(ip);
     const token = jwt.sign(
       { role: 'admin', authenticated: true },
       config.jwtSecret,
@@ -117,6 +140,12 @@ router.post('/auth/login', async (req, res) => {
       logoUrl: settings.logoUrl ?? DEFAULT_BUSINESS_LOGO_URL,
     });
   } catch (err: any) {
+    if (err instanceof PinLockoutUnavailableError) {
+      return res.status(503).json({
+        error: 'Login Temporarily Unavailable',
+        message: 'Security check failed. Please try again in a moment.',
+      });
+    }
     return res.status(500).json({ error: 'Login error', message: err.message });
   }
 });

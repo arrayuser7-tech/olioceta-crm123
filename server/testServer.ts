@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import http from 'http';
 import app from './index';
 import { db } from './db';
@@ -284,7 +285,18 @@ async function runTests() {
       body: { name: 'Retry Test Lead', phone: '+1 (555) 999-5555' },
     });
 
-    await outboxDispatcher.processBatch(); // Attempt delivery
+    const waitUntilNotProcessing = async (predicate: (e: any) => boolean) => {
+      for (let i = 0; i < 20; i++) {
+        const events = await db.getOutboxEvents();
+        const match = events.find(predicate);
+        if (!match || match.status !== 'processing') return;
+        await new Promise(r => setTimeout(r, 25));
+      }
+    };
+
+    await waitUntilNotProcessing(e => e.recordId === r9Lead.body.id);
+    await outboxDispatcher.processBatch(); // Attempt delivery if still pending
+    await waitUntilNotProcessing(e => e.recordId === r9Lead.body.id);
 
     const eventsAfter503 = await db.getOutboxEvents();
     const retryingEvent = eventsAfter503.find(e => e.recordId === r9Lead.body.id && e.status === 'retry_pending');

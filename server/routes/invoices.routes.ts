@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import crypto from 'crypto';
-import { db, supabase } from '../db';
+import { db, getSupabase } from '../db';
 import { requireSessionAuth, type AuthenticatedRequest } from '../middleware/auth';
 import { generateInvoicePdfBuffer } from '../services/invoicePdf';
 import type {
@@ -86,8 +86,8 @@ async function syncOverdueInvoices(timezone?: string): Promise<void> {
   const businessToday = getBusinessDateString(timezone);
   const nowIso = new Date().toISOString();
 
-  if (supabase) {
-    await supabase
+  if (getSupabase()) {
+    await getSupabase()!
       .from('invoices')
       .update({ status: 'overdue', updated_at: nowIso })
       .eq('status', 'issued')
@@ -104,8 +104,8 @@ async function syncOverdueInvoices(timezone?: string): Promise<void> {
 }
 
 async function fetchInvoiceById(id: string): Promise<Invoice | null> {
-  if (supabase) {
-    const { data: row, error } = await supabase
+  if (getSupabase()) {
+    const { data: row, error } = await getSupabase()!
       .from('invoices')
       .select('*')
       .eq('id', id)
@@ -113,7 +113,7 @@ async function fetchInvoiceById(id: string): Promise<Invoice | null> {
     if (error) throw error;
     if (!row) return null;
 
-    const { data: itemRows, error: itemsErr } = await supabase
+    const { data: itemRows, error: itemsErr } = await getSupabase()!
       .from('invoice_items')
       .select('*')
       .eq('invoice_id', id)
@@ -229,8 +229,8 @@ router.get('/', requireSessionAuth, async (req: AuthenticatedRequest, res) => {
 
     let invoices: Invoice[] = [];
 
-    if (supabase) {
-      let query = supabase
+    if (getSupabase()) {
+      let query = getSupabase()!
         .from('invoices')
         .select('*')
         .order('created_at', { ascending: false });
@@ -247,7 +247,7 @@ router.get('/', requireSessionAuth, async (req: AuthenticatedRequest, res) => {
       const invoiceIds = (rows || []).map(r => r.id);
       let itemsByInvoice: Record<string, any[]> = {};
       if (invoiceIds.length > 0) {
-        const { data: itemRows, error: itemsErr } = await supabase
+        const { data: itemRows, error: itemsErr } = await getSupabase()!
           .from('invoice_items')
           .select('*')
           .in('invoice_id', invoiceIds)
@@ -362,8 +362,8 @@ router.post('/draft', requireSessionAuth, async (req: AuthenticatedRequest, res)
     const paymentTerms = body.paymentTerms ? String(body.paymentTerms).trim() : 'Net 14';
     const notes = body.notes ? String(body.notes) : null;
 
-    if (supabase) {
-      const { data: inserted, error: insertErr } = await supabase
+    if (getSupabase()) {
+      const { data: inserted, error: insertErr } = await getSupabase()!
         .from('invoices')
         .insert({
           lead_id: leadId,
@@ -393,7 +393,7 @@ router.post('/draft', requireSessionAuth, async (req: AuthenticatedRequest, res)
 
       let itemRows: any[] = [];
       if (totals.items.length > 0) {
-        const { data: insertedItems, error: itemsErr } = await supabase
+        const { data: insertedItems, error: itemsErr } = await getSupabase()!
           .from('invoice_items')
           .insert(
             totals.items.map((it, idx) => ({
@@ -536,8 +536,8 @@ router.patch('/:id/draft', requireSessionAuth, async (req: AuthenticatedRequest,
       ? (String(body.notes || '') || null)
       : existing.notes;
 
-    if (supabase) {
-      const { data: updated, error: updErr } = await supabase
+    if (getSupabase()) {
+      const { data: updated, error: updErr } = await getSupabase()!
         .from('invoices')
         .update({
           currency,
@@ -563,14 +563,14 @@ router.patch('/:id/draft', requireSessionAuth, async (req: AuthenticatedRequest,
       if (updErr) throw updErr;
 
       if (body.items !== undefined) {
-        const { error: delErr } = await supabase
+        const { error: delErr } = await getSupabase()!
           .from('invoice_items')
           .delete()
           .eq('invoice_id', id);
         if (delErr) throw delErr;
 
         if (totals.items.length > 0) {
-          const { error: insErr } = await supabase
+          const { error: insErr } = await getSupabase()!
             .from('invoice_items')
             .insert(
               totals.items.map((it, idx) => ({
@@ -642,8 +642,8 @@ router.delete('/:id/draft', requireSessionAuth, async (req: AuthenticatedRequest
       });
     }
 
-    if (supabase) {
-      const { error } = await supabase
+    if (getSupabase()) {
+      const { error } = await getSupabase()!
         .from('invoices')
         .delete()
         .eq('id', id)
@@ -680,18 +680,18 @@ router.post('/:id/issue', requireSessionAuth, async (req: AuthenticatedRequest, 
 
     // Idempotent shortcut if already issued/paid/overdue (ensure PDF exists if previously failed upload)
     if (existing.status === 'issued' || existing.status === 'paid' || existing.status === 'overdue') {
-      if (supabase && !existing.pdfStoragePath) {
+      if (getSupabase() && !existing.pdfStoragePath) {
         try {
           const pdfBuf = await generateInvoicePdfBuffer(existing, {
             logoUrl: settings.logoUrl,
             industry: settings.industry,
           });
           const storagePath = sanitizeStoragePath(existing);
-          const { error: upErr } = await supabase.storage
+          const { error: upErr } = await getSupabase()!.storage
             .from(STORAGE_BUCKET)
             .upload(storagePath, pdfBuf, { contentType: 'application/pdf', upsert: true });
           if (!upErr) {
-            await supabase
+            await getSupabase()!
               .from('invoices')
               .update({ pdf_storage_path: storagePath })
               .eq('id', id)
@@ -763,10 +763,10 @@ router.post('/:id/issue', requireSessionAuth, async (req: AuthenticatedRequest, 
 
     let issuedInvoice: Invoice;
 
-    if (supabase) {
+    if (getSupabase()) {
       // Persist confirmed due date on the draft right before atomic issue RPC
       if (dueDate !== existing.dueDate || issueDate !== existing.issueDate) {
-        const { error: dateErr } = await supabase
+        const { error: dateErr } = await getSupabase()!
           .from('invoices')
           .update({ issue_date: issueDate, due_date: dueDate })
           .eq('id', id)
@@ -774,7 +774,7 @@ router.post('/:id/issue', requireSessionAuth, async (req: AuthenticatedRequest, 
         if (dateErr) throw dateErr;
       }
 
-      const { error: rpcErr } = await supabase.rpc('rpc_issue_invoice', {
+      const { error: rpcErr } = await getSupabase()!.rpc('rpc_issue_invoice', {
         p_invoice_id: id,
         p_issue_idempotency_key: idempotencyKey,
         p_prefix: 'INV',
@@ -799,7 +799,7 @@ router.post('/:id/issue', requireSessionAuth, async (req: AuthenticatedRequest, 
           industry: settings.industry,
         });
         const storagePath = sanitizeStoragePath(issuedInvoice);
-        const { error: upErr } = await supabase.storage
+        const { error: upErr } = await getSupabase()!.storage
           .from(STORAGE_BUCKET)
           .upload(storagePath, pdfBuf, {
             contentType: 'application/pdf',
@@ -808,7 +808,7 @@ router.post('/:id/issue', requireSessionAuth, async (req: AuthenticatedRequest, 
         if (upErr) {
           console.error('[Invoices] PDF upload failed:', upErr);
         } else {
-          await supabase
+          await getSupabase()!
             .from('invoices')
             .update({ pdf_storage_path: storagePath })
             .eq('id', id)
@@ -891,8 +891,8 @@ router.post('/:id/mark-paid', requireSessionAuth, async (req: AuthenticatedReque
     }
 
     const nowIso = new Date().toISOString();
-    if (supabase) {
-      const { error } = await supabase
+    if (getSupabase()) {
+      const { error } = await getSupabase()!
         .from('invoices')
         .update({ status: 'paid', paid_at: nowIso })
         .eq('id', id)
@@ -944,8 +944,8 @@ router.post('/:id/cancel', requireSessionAuth, async (req: AuthenticatedRequest,
     }
 
     const nowIso = new Date().toISOString();
-    if (supabase) {
-      const { error } = await supabase
+    if (getSupabase()) {
+      const { error } = await getSupabase()!
         .from('invoices')
         .update({
           status: 'cancelled',
@@ -1017,8 +1017,8 @@ router.post('/:id/replace', requireSessionAuth, async (req: AuthenticatedRequest
     const tempDue = addDaysToIsoDate(tempToday, 14);
 
     if (original.status !== 'cancelled') {
-      if (supabase) {
-        const { error: cancelErr } = await supabase
+      if (getSupabase()) {
+        const { error: cancelErr } = await getSupabase()!
           .from('invoices')
           .update({
             status: 'cancelled',
@@ -1047,8 +1047,8 @@ router.post('/:id/replace', requireSessionAuth, async (req: AuthenticatedRequest
       original.taxRate,
     );
 
-    if (supabase) {
-      const { data: inserted, error: insErr } = await supabase
+    if (getSupabase()) {
+      const { data: inserted, error: insErr } = await getSupabase()!
         .from('invoices')
         .insert({
           lead_id: original.leadId,
@@ -1076,7 +1076,7 @@ router.post('/:id/replace', requireSessionAuth, async (req: AuthenticatedRequest
       if (insErr) throw insErr;
 
       if (totals.items.length > 0) {
-        const { error: itemsErr } = await supabase
+        const { error: itemsErr } = await getSupabase()!
           .from('invoice_items')
           .insert(
             totals.items.map((it, idx) => ({
@@ -1141,8 +1141,8 @@ router.get('/:id/pdf', requireSessionAuth, async (req: AuthenticatedRequest, res
     }
 
     let pdfBuffer: Buffer | null = null;
-    if (supabase && invoice.pdfStoragePath) {
-      const { data, error } = await supabase.storage
+    if (getSupabase() && invoice.pdfStoragePath) {
+      const { data, error } = await getSupabase()!.storage
         .from(STORAGE_BUCKET)
         .download(invoice.pdfStoragePath);
       if (!error && data) {

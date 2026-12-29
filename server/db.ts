@@ -2,6 +2,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import { config } from './config';
+import { isCloudflareRuntime } from './runtime';
 import {
   DEFAULT_BUSINESS_LOGO_URL,
   normalizeCostCategory,
@@ -37,6 +38,11 @@ export interface ApiKeyLogRecord {
   createdAt: string;
 }
 
+export interface PinLockoutDbRow {
+  failedAttempts: number;
+  lockedUntil: string | null;
+}
+
 export function hashKey(rawKey: string): string {
   return crypto.createHash('sha256').update(rawKey).digest('hex');
 }
@@ -52,64 +58,60 @@ const isValidUrl = (url: string) => {
   }
 };
 
-const hasSupabase = Boolean(
-  config.supabaseUrl &&
-  typeof config.supabaseUrl === 'string' &&
-  config.supabaseUrl.trim() !== '' &&
-  isValidUrl(config.supabaseUrl) &&
-  (config.supabaseServiceKey || config.supabaseAnonKey)
-);
-
 export let supabase: SupabaseClient | null = null;
-if (hasSupabase) {
-  try {
-    const keyToUse = config.supabaseServiceKey || config.supabaseAnonKey;
-    supabase = createClient(config.supabaseUrl.trim(), keyToUse.trim(), {
-      auth: { persistSession: false },
-    });
-    console.log(`[Supabase] Initialized client for ${config.supabaseUrl}`);
-  } catch (err) {
-    console.warn('[Supabase] Failed to initialize client, falling back to local store:', err);
+let initializedSupabaseKey = '';
+let loggedMissingSupabase = false;
+
+export function getSupabase(): SupabaseClient | null {
+  const url = config.supabaseUrl.trim();
+  const key = (config.supabaseServiceKey || config.supabaseAnonKey).trim();
+  if (!isValidUrl(url) || !key) {
+    if (!loggedMissingSupabase && !isCloudflareRuntime()) {
+      loggedMissingSupabase = true;
+      console.log('[Database] Supabase credentials not set or invalid in .env. Running in local development mode with in-memory persistence.');
+    }
     supabase = null;
+    initializedSupabaseKey = '';
+    return null;
   }
-} else {
-  console.log('[Database] Supabase credentials not set or invalid in .env. Running in local development mode with in-memory persistence.');
+
+  const cacheKey = `${url}|${key}`;
+  if (!supabase || initializedSupabaseKey !== cacheKey) {
+    try {
+      supabase = createClient(url, key, {
+        auth: { persistSession: false },
+      });
+      initializedSupabaseKey = cacheKey;
+      console.log(`[Supabase] Initialized client for ${url}`);
+    } catch (err) {
+      console.warn('[Supabase] Failed to initialize client:', err);
+      supabase = null;
+      initializedSupabaseKey = '';
+      return null;
+    }
+  }
+  return supabase;
 }
 
-// ─── Local In-Memory Store (Dev & Testing Fallback) ───
-const localStore = {
-  settings: {
-    businessName: 'Olioceta CRM',
-    logoUrl: DEFAULT_BUSINESS_LOGO_URL,
-    industry: '',
-    phone: '',
-    email: '',
-    taxId: '',
-    address: '',
-    timezone: 'UTC',
-    currency: 'USD',
-    pin: '123456',
-    businessHours: {
-      monday: { open: '09:00', close: '17:00', closed: false },
-      tuesday: { open: '09:00', close: '17:00', closed: false },
-      wednesday: { open: '09:00', close: '17:00', closed: false },
-      thursday: { open: '09:00', close: '17:00', closed: false },
-      friday: { open: '09:00', close: '17:00', closed: false },
-      saturday: { open: '09:00', close: '13:00', closed: true },
-      sunday: { open: '09:00', close: '13:00', closed: true },
-    },
-    appointmentDuration: 30,
-    bufferTime: 10,
-    notifications: {
-      newLeads: true,
-      appointments: true,
-      deals: true,
-      failedAutomations: true,
-      dailySummary: false,
-    },
-    pinHash: bcrypt.hashSync('123456', 10),
-  },
-  apiKeys: [
+// ─── Local In-Memory Store (Dev & Testing Fallback — Lazily Initialized) ───
+let devSeededApiKeys: ApiKeyRecord[] | null = null;
+let devPinHash: string | null = null;
+
+function getDevPinHash(): string {
+  if (isCloudflareRuntime() || config.nodeEnv === 'production') {
+    return '';
+  }
+  if (!devPinHash) {
+    devPinHash = bcrypt.hashSync('123456', 10);
+  }
+  return devPinHash;
+}
+
+function createDevSeedApiKeys(): ApiKeyRecord[] {
+  if (isCloudflareRuntime() || config.nodeEnv === 'production') {
+    return [];
+  }
+  return [
     {
       id: 'key_vapi_voice_agent',
       name: 'Vapi Voice Agent (Inbound/Outbound)',
@@ -146,7 +148,50 @@ const localStore = {
       isActive: true,
       createdAt: new Date().toISOString(),
     },
-  ] as ApiKeyRecord[],
+  ];
+}
+
+const localStore = {
+  settings: {
+    businessName: 'Olioceta CRM',
+    logoUrl: DEFAULT_BUSINESS_LOGO_URL,
+    industry: '',
+    phone: '',
+    email: '',
+    taxId: '',
+    address: '',
+    timezone: 'UTC',
+    currency: 'USD',
+    pin: '123456',
+    businessHours: {
+      monday: { open: '09:00', close: '17:00', closed: false },
+      tuesday: { open: '09:00', close: '17:00', closed: false },
+      wednesday: { open: '09:00', close: '17:00', closed: false },
+      thursday: { open: '09:00', close: '17:00', closed: false },
+      friday: { open: '09:00', close: '17:00', closed: false },
+      saturday: { open: '09:00', close: '13:00', closed: true },
+      sunday: { open: '09:00', close: '13:00', closed: true },
+    },
+    appointmentDuration: 30,
+    bufferTime: 10,
+    notifications: {
+      newLeads: true,
+      appointments: true,
+      deals: true,
+      failedAutomations: true,
+      dailySummary: false,
+    },
+    pinHash: '' as string | undefined,
+  },
+  get apiKeys(): ApiKeyRecord[] {
+    if (!devSeededApiKeys) {
+      devSeededApiKeys = createDevSeedApiKeys();
+    }
+    return devSeededApiKeys;
+  },
+  set apiKeys(next: ApiKeyRecord[]) {
+    devSeededApiKeys = next;
+  },
   apiKeyLogs: [] as ApiKeyLogRecord[],
   leads: [] as Lead[],
   appointments: [] as Appointment[],
@@ -163,12 +208,12 @@ const localStore = {
 
 // ─── Database Abstraction Layer ───
 export const db = {
-  isLiveSupabase: () => Boolean(supabase),
+  isLiveSupabase: () => Boolean(getSupabase()),
 
   // Settings
   async getSettings(): Promise<BusinessSettings & { pinHash?: string }> {
-    if (supabase) {
-      const { data, error } = await supabase.from('business_settings').select('*').eq('id', 'default').maybeSingle();
+    if (getSupabase()) {
+      const { data, error } = await getSupabase()!.from('business_settings').select('*').eq('id', 'default').maybeSingle();
       if (error && config.nodeEnv === 'production') throw error;
       if (!error && data) {
         return {
@@ -193,11 +238,14 @@ export const db = {
         };
       }
     }
+    if (!localStore.settings.pinHash && !isCloudflareRuntime() && config.nodeEnv !== 'production') {
+      localStore.settings.pinHash = getDevPinHash();
+    }
     return localStore.settings;
   },
 
   async updateSettings(patch: Partial<BusinessSettings> & { pinHash?: string }) {
-    if (supabase) {
+    if (getSupabase()) {
       const updateData: Record<string, any> = { updated_at: new Date().toISOString() };
       if (patch.businessName !== undefined) updateData.business_name = patch.businessName;
       if (patch.logoUrl !== undefined) updateData.logo_url = patch.logoUrl ?? '';
@@ -214,7 +262,7 @@ export const db = {
       if (patch.bufferTime !== undefined) updateData.buffer_time = patch.bufferTime;
       if (patch.notifications !== undefined) updateData.notifications = patch.notifications;
 
-      const { error } = await supabase.from('business_settings').upsert({ id: 'default', ...updateData });
+      const { error } = await getSupabase()!.from('business_settings').upsert({ id: 'default', ...updateData });
       if (error && config.nodeEnv === 'production') throw error;
     }
     localStore.settings = { ...localStore.settings, ...patch };
@@ -223,8 +271,8 @@ export const db = {
 
   // API Keys
   async getApiKeys(): Promise<ApiKeyRecord[]> {
-    if (supabase) {
-      const { data, error } = await supabase.from('api_keys').select('*').order('created_at', { ascending: false });
+    if (getSupabase()) {
+      const { data, error } = await getSupabase()!.from('api_keys').select('*').order('created_at', { ascending: false });
       if (error && config.nodeEnv === 'production') throw error;
       if (!error && data) {
         return data.map(r => ({
@@ -244,8 +292,8 @@ export const db = {
   },
 
   async findApiKeyByHash(keyHash: string): Promise<ApiKeyRecord | null> {
-    if (supabase) {
-      const { data, error } = await supabase.from('api_keys').select('*').eq('key_hash', keyHash).maybeSingle();
+    if (getSupabase()) {
+      const { data, error } = await getSupabase()!.from('api_keys').select('*').eq('key_hash', keyHash).maybeSingle();
       if (!error && data) {
         return {
           id: data.id,
@@ -264,8 +312,8 @@ export const db = {
   },
 
   async createApiKey(record: ApiKeyRecord): Promise<ApiKeyRecord> {
-    if (supabase) {
-      const { error } = await supabase.from('api_keys').insert({
+    if (getSupabase()) {
+      const { error } = await getSupabase()!.from('api_keys').insert({
         id: record.id,
         name: record.name,
         key_prefix: record.keyPrefix,
@@ -282,16 +330,16 @@ export const db = {
 
   async updateApiKeyUsage(id: string) {
     const now = new Date().toISOString();
-    if (supabase) {
-      await supabase.from('api_keys').update({ last_used_at: now }).eq('id', id);
+    if (getSupabase()) {
+      await getSupabase()!.from('api_keys').update({ last_used_at: now }).eq('id', id);
     }
     const found = localStore.apiKeys.find(k => k.id === id);
     if (found) found.lastUsedAt = now;
   },
 
   async toggleApiKey(id: string, isActive: boolean) {
-    if (supabase) {
-      const { error } = await supabase.from('api_keys').update({ is_active: isActive }).eq('id', id);
+    if (getSupabase()) {
+      const { error } = await getSupabase()!.from('api_keys').update({ is_active: isActive }).eq('id', id);
       if (error && config.nodeEnv === 'production') throw error;
     }
     const found = localStore.apiKeys.find(k => k.id === id);
@@ -299,16 +347,16 @@ export const db = {
   },
 
   async deleteApiKey(id: string) {
-    if (supabase) {
-      const { error } = await supabase.from('api_keys').delete().eq('id', id);
+    if (getSupabase()) {
+      const { error } = await getSupabase()!.from('api_keys').delete().eq('id', id);
       if (error && config.nodeEnv === 'production') throw error;
     }
     localStore.apiKeys = localStore.apiKeys.filter(k => k.id !== id);
   },
 
   async logApiKeyActivity(log: ApiKeyLogRecord) {
-    if (supabase) {
-      await supabase.from('api_key_logs').insert({
+    if (getSupabase()) {
+      await getSupabase()!.from('api_key_logs').insert({
         id: log.id,
         api_key_id: log.apiKeyId,
         endpoint: log.endpoint,
@@ -325,8 +373,8 @@ export const db = {
   },
 
   async getApiKeyLogs(): Promise<ApiKeyLogRecord[]> {
-    if (supabase) {
-      const { data, error } = await supabase.from('api_key_logs').select('*').order('created_at', { ascending: false }).limit(50);
+    if (getSupabase()) {
+      const { data, error } = await getSupabase()!.from('api_key_logs').select('*').order('created_at', { ascending: false }).limit(50);
       if (!error && data) {
         return data.map(r => ({
           id: r.id,
@@ -346,8 +394,8 @@ export const db = {
 
   // ─── Transactional Outbox Operations ───
   async claimOutboxEvents(batchSize: number, workerId: string, leaseSeconds: number): Promise<OutboxEvent[]> {
-    if (supabase) {
-      const { data, error } = await supabase.rpc('rpc_claim_outbox_events', {
+    if (getSupabase()) {
+      const { data, error } = await getSupabase()!.rpc('rpc_claim_outbox_events', {
         p_batch_size: batchSize,
         p_worker_id: workerId,
         p_lease_seconds: leaseSeconds,
@@ -396,19 +444,26 @@ export const db = {
     return claimed;
   },
 
-  async markOutboxDelivered(id: string) {
+  async markOutboxDelivered(id: string, workerId?: string) {
     const now = new Date().toISOString();
-    if (supabase) {
-      await supabase.from('webhook_outbox').update({
+    const sb = getSupabase();
+    if (sb) {
+      let query = sb.from('webhook_outbox').update({
         status: 'delivered',
         delivered_at: now,
         locked_by: null,
         lease_expires_at: null,
         updated_at: now,
       }).eq('id', id);
+      if (workerId) query = query.eq('locked_by', workerId);
+      const { error } = await query;
+      if (error) {
+        console.error('[Database] markOutboxDelivered failed:', error);
+        throw error;
+      }
     }
     const found = localStore.outboxEvents.find(e => e.id === id);
-    if (found) {
+    if (found && (!workerId || found.lockedBy === workerId)) {
       found.status = 'delivered';
       found.deliveredAt = now;
       found.lockedBy = null;
@@ -417,10 +472,11 @@ export const db = {
     }
   },
 
-  async markOutboxRetry(id: string, nextRetryAt: string, error: string, errorType: string) {
+  async markOutboxRetry(id: string, nextRetryAt: string, error: string, errorType: string, workerId?: string) {
     const now = new Date().toISOString();
-    if (supabase) {
-      await supabase.from('webhook_outbox').update({
+    const sb = getSupabase();
+    if (sb) {
+      let query = sb.from('webhook_outbox').update({
         status: 'retry_pending',
         next_retry_at: nextRetryAt,
         last_error: error,
@@ -429,9 +485,15 @@ export const db = {
         lease_expires_at: null,
         updated_at: now,
       }).eq('id', id);
+      if (workerId) query = query.eq('locked_by', workerId);
+      const { error: dbErr } = await query;
+      if (dbErr) {
+        console.error('[Database] markOutboxRetry failed:', dbErr);
+        throw dbErr;
+      }
     }
     const found = localStore.outboxEvents.find(e => e.id === id);
-    if (found) {
+    if (found && (!workerId || found.lockedBy === workerId)) {
       found.status = 'retry_pending';
       found.nextRetryAt = nextRetryAt;
       found.lastError = error;
@@ -442,10 +504,11 @@ export const db = {
     }
   },
 
-  async markOutboxDeadLetter(id: string, error: string, errorType: string) {
+  async markOutboxDeadLetter(id: string, error: string, errorType: string, workerId?: string) {
     const now = new Date().toISOString();
-    if (supabase) {
-      await supabase.from('webhook_outbox').update({
+    const sb = getSupabase();
+    if (sb) {
+      let query = sb.from('webhook_outbox').update({
         status: 'dead_letter',
         last_error: error,
         error_type: errorType,
@@ -453,9 +516,15 @@ export const db = {
         lease_expires_at: null,
         updated_at: now,
       }).eq('id', id);
+      if (workerId) query = query.eq('locked_by', workerId);
+      const { error: dbErr } = await query;
+      if (dbErr) {
+        console.error('[Database] markOutboxDeadLetter failed:', dbErr);
+        throw dbErr;
+      }
     }
     const found = localStore.outboxEvents.find(e => e.id === id);
-    if (found) {
+    if (found && (!workerId || found.lockedBy === workerId)) {
       found.status = 'dead_letter';
       found.lastError = error;
       found.errorType = errorType;
@@ -465,9 +534,54 @@ export const db = {
     }
   },
 
+  // ─── Persistent PIN Lockout (service_role RPCs) ───
+  async checkPinLockoutDb(ip: string, attemptWindowMs: number): Promise<PinLockoutDbRow> {
+    const sb = getSupabase();
+    if (!sb) throw new Error('Supabase client is not configured.');
+    const { data, error } = await sb.rpc('rpc_check_pin_lockout', {
+      p_ip: ip,
+      p_attempt_window_ms: attemptWindowMs,
+    });
+    if (error) throw error;
+    const row = Array.isArray(data) ? data[0] : data;
+    return {
+      failedAttempts: Number(row?.failed_attempts ?? 0),
+      lockedUntil: row?.locked_until || null,
+    };
+  },
+
+  async recordFailedPinAttemptDb(
+    ip: string,
+    maxAttempts: number,
+    lockoutMs: number,
+    attemptWindowMs: number,
+  ): Promise<PinLockoutDbRow> {
+    const sb = getSupabase();
+    if (!sb) throw new Error('Supabase client is not configured.');
+    const { data, error } = await sb.rpc('rpc_record_failed_pin_attempt', {
+      p_ip: ip,
+      p_max_attempts: maxAttempts,
+      p_lockout_ms: lockoutMs,
+      p_attempt_window_ms: attemptWindowMs,
+    });
+    if (error) throw error;
+    const row = Array.isArray(data) ? data[0] : data;
+    return {
+      failedAttempts: Number(row?.failed_attempts ?? 0),
+      lockedUntil: row?.locked_until || null,
+    };
+  },
+
+  async clearPinLockoutDb(ip: string): Promise<void> {
+    const sb = getSupabase();
+    if (!sb) return;
+    const { error } = await sb.rpc('rpc_clear_pin_lockout', { p_ip: ip });
+    if (error) throw error;
+  },
+
   async getOutboxEvents(status?: OutboxStatus): Promise<OutboxEvent[]> {
-    if (supabase) {
-      let q = supabase.from('webhook_outbox').select('*').order('created_at', { ascending: false });
+    if (getSupabase()) {
+      let q = getSupabase()!.from('webhook_outbox').select('*').order('created_at', { ascending: false });
       if (status) q = q.eq('status', status);
       const { data, error } = await q;
       if (!error && data) {
@@ -498,8 +612,8 @@ export const db = {
 
   // ─── Atomic Mutations via PostgreSQL RPC ───
   async saveLeadWithOutbox(lead: Lead, outboxEvent?: OutboxEvent): Promise<Lead> {
-    if (supabase) {
-      const { error } = await supabase.rpc('rpc_save_lead_with_outbox', {
+    if (getSupabase()) {
+      const { error } = await getSupabase()!.rpc('rpc_save_lead_with_outbox', {
         p_lead: lead,
         p_outbox: outboxEvent ? {
           id: outboxEvent.id,
@@ -526,8 +640,8 @@ export const db = {
 
   async softDeleteWithOutbox(table: 'leads' | 'appointments' | 'deals', id: string, outboxEvent?: OutboxEvent): Promise<boolean> {
     const now = new Date().toISOString();
-    if (supabase) {
-      const { error } = await supabase.rpc('rpc_soft_delete_record_with_outbox', {
+    if (getSupabase()) {
+      const { error } = await getSupabase()!.rpc('rpc_soft_delete_record_with_outbox', {
         p_table: table,
         p_id: id,
         p_outbox: outboxEvent ? {
@@ -560,14 +674,14 @@ export const db = {
   },
 
   async saveAppointmentWithOutbox(appointment: Appointment, outboxEvent?: OutboxEvent): Promise<Appointment> {
-    if (supabase) {
+    if (getSupabase()) {
       const sanitizedAppointment = {
         ...appointment,
         leadId: appointment.leadId || null,
         dealId: appointment.dealId || null,
         reminders: appointment.reminders || [],
       };
-      const { error } = await supabase.rpc('rpc_save_appointment_with_outbox', {
+      const { error } = await getSupabase()!.rpc('rpc_save_appointment_with_outbox', {
         p_appointment: sanitizedAppointment,
         p_outbox: outboxEvent ? {
           id: outboxEvent.id,
@@ -606,13 +720,13 @@ export const db = {
   },
 
   async saveDealWithOutbox(deal: Deal, outboxEvent?: OutboxEvent): Promise<Deal> {
-    if (supabase) {
+    if (getSupabase()) {
       const sanitizedDeal = {
         ...deal,
         leadId: deal.leadId || null,
         appointmentId: deal.appointmentId || null,
       };
-      const { error } = await supabase.rpc('rpc_save_deal_with_outbox', {
+      const { error } = await getSupabase()!.rpc('rpc_save_deal_with_outbox', {
         p_deal: sanitizedDeal,
         p_outbox: outboxEvent ? {
           id: outboxEvent.id,
@@ -638,8 +752,8 @@ export const db = {
 
   // ─── Operational Queries (Excluding Soft-Deleted Rows) ───
   async getLeads(includeDeleted = false): Promise<Lead[]> {
-    if (supabase) {
-      let q = supabase.from('leads').select('*').order('last_activity', { ascending: false });
+    if (getSupabase()) {
+      let q = getSupabase()!.from('leads').select('*').order('last_activity', { ascending: false });
       if (!includeDeleted) q = q.eq('is_deleted', false);
       const { data, error } = await q;
       if (error && config.nodeEnv === 'production') throw error;
@@ -685,8 +799,8 @@ export const db = {
   },
 
   async syncLeadStatusOnly(leadId: string, status: LeadStatus): Promise<void> {
-    if (supabase) {
-      const { error } = await supabase.from('leads').update({ status }).eq('id', leadId);
+    if (getSupabase()) {
+      const { error } = await getSupabase()!.from('leads').update({ status }).eq('id', leadId);
       if (error) {
         console.error('[Database] syncLeadStatusOnly failed:', error);
         throw error;
@@ -747,8 +861,8 @@ export const db = {
 
   // Appointments
   async getAppointments(includeDeleted = false): Promise<Appointment[]> {
-    if (supabase) {
-      let q = supabase.from('appointments').select('*').order('date', { ascending: true });
+    if (getSupabase()) {
+      let q = getSupabase()!.from('appointments').select('*').order('date', { ascending: true });
       if (!includeDeleted) q = q.eq('is_deleted', false);
       const { data, error } = await q;
       if (error && config.nodeEnv === 'production') throw error;
@@ -800,8 +914,8 @@ export const db = {
 
   // Deals / Jobs
   async getDeals(includeDeleted = false): Promise<Deal[]> {
-    if (supabase) {
-      let q = supabase.from('deals').select('*').order('created_date', { ascending: false });
+    if (getSupabase()) {
+      let q = getSupabase()!.from('deals').select('*').order('created_date', { ascending: false });
       if (!includeDeleted) q = q.eq('is_deleted', false);
       const { data, error } = await q;
       if (error && config.nodeEnv === 'production') throw error;
@@ -848,8 +962,8 @@ export const db = {
 
   // Calls
   async getCalls(): Promise<Call[]> {
-    if (supabase) {
-      const { data, error } = await supabase.from('calls').select('*').order('date', { ascending: false });
+    if (getSupabase()) {
+      const { data, error } = await getSupabase()!.from('calls').select('*').order('date', { ascending: false });
       if (error && config.nodeEnv === 'production') throw error;
       if (!error && data) {
         return data.map(r => ({
@@ -882,8 +996,8 @@ export const db = {
 
   async findCallByExternalId(externalCallId: string): Promise<Call | null> {
     if (!externalCallId) return null;
-    if (supabase) {
-      const { data, error } = await supabase
+    if (getSupabase()) {
+      const { data, error } = await getSupabase()!
         .from('calls')
         .select('*')
         .eq('external_call_id', externalCallId)
@@ -919,8 +1033,8 @@ export const db = {
   },
 
   async insertCall(call: Call): Promise<Call> {
-    if (supabase) {
-      const { error } = await supabase.from('calls').insert({
+    if (getSupabase()) {
+      const { error } = await getSupabase()!.from('calls').insert({
         id: call.id,
         lead_id: call.leadId,
         customer_name: call.customerName,
@@ -950,10 +1064,10 @@ export const db = {
   },
 
   async updateCall(id: string, patch: Partial<Call>): Promise<Call | null> {
-    if (supabase) {
+    if (getSupabase()) {
       const updateData: Record<string, any> = {};
       if (patch.outcome !== undefined) updateData.outcome = patch.outcome;
-      await supabase.from('calls').update(updateData).eq('id', id);
+      await getSupabase()!.from('calls').update(updateData).eq('id', id);
     }
     const idx = localStore.calls.findIndex(c => c.id === id);
     if (idx !== -1) {
@@ -965,9 +1079,9 @@ export const db = {
 
   // ─── WhatsApp / SMS Messages & Conversations ───
   async getConversations(): Promise<Conversation[]> {
-    if (supabase) {
-      const { data: convData } = await supabase.from('conversations').select('*').order('last_message_date', { ascending: false });
-      const { data: msgData } = await supabase.from('messages').select('*').order('date', { ascending: true });
+    if (getSupabase()) {
+      const { data: convData } = await getSupabase()!.from('conversations').select('*').order('last_message_date', { ascending: false });
+      const { data: msgData } = await getSupabase()!.from('messages').select('*').order('date', { ascending: true });
       if (convData) {
         return convData.map(c => ({
           id: c.id,
@@ -994,8 +1108,8 @@ export const db = {
   },
 
   async getMessages(conversationId?: string, leadId?: string): Promise<Message[]> {
-    if (supabase) {
-      let q = supabase.from('messages').select('*').order('date', { ascending: true });
+    if (getSupabase()) {
+      let q = getSupabase()!.from('messages').select('*').order('date', { ascending: true });
       if (conversationId) q = q.eq('conversation_id', conversationId);
       if (leadId) q = q.eq('lead_id', leadId);
       const { data, error } = await q;
@@ -1043,8 +1157,8 @@ export const db = {
           lastMessageDate: message.date || now,
           messages: [],
         };
-        if (supabase) {
-          await supabase.from('conversations').insert({
+        if (getSupabase()) {
+          await getSupabase()!.from('conversations').insert({
             id: newConv.id,
             lead_id: newConv.leadId || null,
             customer_name: newConv.customerName,
@@ -1058,8 +1172,8 @@ export const db = {
       }
     }
 
-    if (supabase) {
-      await supabase.from('messages').insert({
+    if (getSupabase()) {
+      await getSupabase()!.from('messages').insert({
         id: message.id,
         conversation_id: convId,
         lead_id: message.leadId || null,
@@ -1070,7 +1184,7 @@ export const db = {
         date: message.date || now,
         status: message.status || 'sent',
       });
-      await supabase.from('conversations').update({ last_message_date: message.date || now }).eq('id', convId);
+      await getSupabase()!.from('conversations').update({ last_message_date: message.date || now }).eq('id', convId);
     }
 
     const conv = localStore.conversations.find(c => c.id === convId);
@@ -1084,8 +1198,8 @@ export const db = {
   },
 
   async updateMessageStatus(id: string, status: string): Promise<boolean> {
-    if (supabase) {
-      await supabase.from('messages').update({ status }).eq('id', id);
+    if (getSupabase()) {
+      await getSupabase()!.from('messages').update({ status }).eq('id', id);
     }
     const msg = localStore.messages.find(m => m.id === id);
     if (msg) msg.status = status as any;
@@ -1098,9 +1212,9 @@ export const db = {
 
   // Automations & Executions
   async getAutomations(): Promise<Automation[]> {
-    if (supabase) {
-      const { data: autoData } = await supabase.from('automations').select('*');
-      const { data: execData } = await supabase.from('automation_executions').select('*').order('date', { ascending: false });
+    if (getSupabase()) {
+      const { data: autoData } = await getSupabase()!.from('automations').select('*');
+      const { data: execData } = await getSupabase()!.from('automation_executions').select('*').order('date', { ascending: false });
 
       if (autoData) {
         return autoData.map(a => ({
@@ -1132,8 +1246,8 @@ export const db = {
     const now = new Date().toISOString();
     const execId = `exec-${Date.now()}`;
 
-    if (supabase) {
-      await supabase.from('automation_executions').insert({
+    if (getSupabase()) {
+      await getSupabase()!.from('automation_executions').insert({
         id: execId,
         automation_id: automationId,
         date: now,
@@ -1145,7 +1259,7 @@ export const db = {
       const auto = localStore.automations.find(a => a.id === automationId);
       if (auto) {
         const isSuccess = execution.status === 'success';
-        await supabase.from('automations').update({
+        await getSupabase()!.from('automations').update({
           total_executions: auto.totalExecutions + 1,
           successful_executions: auto.successfulExecutions + (isSuccess ? 1 : 0),
           failed_executions: auto.failedExecutions + (isSuccess ? 0 : 1),
@@ -1173,9 +1287,9 @@ export const db = {
 
   // Campaigns
   async getCampaigns(): Promise<Campaign[]> {
-    if (supabase) {
-      const { data: campData } = await supabase.from('campaigns').select('*');
-      const { data: custData } = await supabase.from('campaign_customers').select('*');
+    if (getSupabase()) {
+      const { data: campData } = await getSupabase()!.from('campaigns').select('*');
+      const { data: custData } = await getSupabase()!.from('campaign_customers').select('*');
 
       if (campData) {
         return campData.map(c => ({
@@ -1212,8 +1326,8 @@ export const db = {
 
   // Costs
   async getCosts(): Promise<CostEntry[]> {
-    if (supabase) {
-      const { data, error } = await supabase.from('cost_entries').select('*').order('date', { ascending: false });
+    if (getSupabase()) {
+      const { data, error } = await getSupabase()!.from('cost_entries').select('*').order('date', { ascending: false });
       if (!error && data) {
         return data.map(r => ({
           id: r.id,
@@ -1254,7 +1368,7 @@ export const db = {
       amount: Number(Number(cost.amount).toFixed(4)),
     };
 
-    if (supabase) {
+    if (getSupabase()) {
       const baseRow = {
         id: normalized.id,
         category: normalized.category,
@@ -1280,12 +1394,12 @@ export const db = {
         completion_tokens: normalized.completionTokens ?? null,
       };
 
-      const { error } = await supabase.from('cost_entries').insert(extendedRow);
+      const { error } = await getSupabase()!.from('cost_entries').insert(extendedRow);
       if (error) {
         // Fallback if SQL migration has not yet added the new cost_entries columns
         if (error.message?.includes('column') || error.code === 'PGRST204') {
           console.warn('[Database] cost_entries extended columns not yet migrated; inserting base row. Run the SQL migration to persist review/token metadata.');
-          const { error: baseErr } = await supabase.from('cost_entries').insert(baseRow);
+          const { error: baseErr } = await getSupabase()!.from('cost_entries').insert(baseRow);
           if (baseErr && config.nodeEnv === 'production') throw baseErr;
         } else if (config.nodeEnv === 'production') {
           throw error;
@@ -1298,8 +1412,8 @@ export const db = {
 
   // Activities
   async getActivities(leadId?: string): Promise<ActivityEvent[]> {
-    if (supabase) {
-      let query = supabase.from('activity_events').select('*').order('date', { ascending: false });
+    if (getSupabase()) {
+      let query = getSupabase()!.from('activity_events').select('*').order('date', { ascending: false });
       if (leadId) query = query.eq('lead_id', leadId);
       const { data, error } = await query;
       if (!error && data) {
@@ -1318,8 +1432,8 @@ export const db = {
   },
 
   async insertActivity(activity: ActivityEvent): Promise<ActivityEvent> {
-    if (supabase) {
-      const { error } = await supabase.from('activity_events').insert({
+    if (getSupabase()) {
+      const { error } = await getSupabase()!.from('activity_events').insert({
         id: activity.id,
         lead_id: activity.leadId && activity.leadId.startsWith('lead-') ? activity.leadId : null,
         type: activity.type,
@@ -1338,8 +1452,8 @@ export const db = {
   // ─── Deals: Invoice Decision & Concurrent-Safe Appointment -> Pending Deal ───
   async setDealInvoiceDecision(dealId: string, decision: InvoiceDecision): Promise<Deal | null> {
     const nowIso = new Date().toISOString();
-    if (supabase) {
-      const { data, error } = await supabase
+    if (getSupabase()) {
+      const { data, error } = await getSupabase()!
         .from('deals')
         .update({
           invoice_decision: decision,
@@ -1408,8 +1522,8 @@ export const db = {
     });
 
     const linkDealToAppointment = async (dealId: string) => {
-      if (supabase) {
-        await supabase
+      if (getSupabase()) {
+        await getSupabase()!
           .from('appointments')
           .update({ deal_id: dealId, updated_at: nowIso })
           .eq('id', appointment.id);
@@ -1419,9 +1533,9 @@ export const db = {
       appointment.dealId = dealId;
     };
 
-    if (supabase) {
+    if (getSupabase()) {
       // 1. Check existing active deal linked to this appointment
-      const { data: existingRow } = await supabase
+      const { data: existingRow } = await getSupabase()!
         .from('deals')
         .select('*')
         .eq('appointment_id', appointment.id)
@@ -1435,7 +1549,7 @@ export const db = {
 
       // 2. Insert new pending deal; handle 23505 race condition from uq_deals_appointment_id_active
       const newDealId = `deal-${crypto.randomUUID().replace(/-/g, '')}`;
-      const { data: insertedRow, error: insertError } = await supabase
+      const { data: insertedRow, error: insertError } = await getSupabase()!
         .from('deals')
         .insert({
           id: newDealId,
@@ -1457,7 +1571,7 @@ export const db = {
 
       if (insertError) {
         if ((insertError as any).code === '23505') {
-          const { data: racedRow, error: raceFetchError } = await supabase
+          const { data: racedRow, error: raceFetchError } = await getSupabase()!
             .from('deals')
             .select('*')
             .eq('appointment_id', appointment.id)

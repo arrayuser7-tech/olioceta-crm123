@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { db, supabase } from '../db';
+import { db, getSupabase } from '../db';
 import { requireAnyAuth } from '../middleware/auth';
 import {
   doesAppointmentBelongToLead,
@@ -12,6 +12,7 @@ import { getEffectiveAppointmentStatus } from '../../src/utils/appointmentLifecy
 import type { Invoice } from '../../src/types';
 
 async function fetchPaidInvoiceRevenueRows(): Promise<Pick<Invoice, 'id' | 'status' | 'dealId' | 'totalAmount' | 'paidAt' | 'issueDate'>[]> {
+  const supabase = getSupabase();
   if (!supabase) return [];
   try {
     const { data, error } = await supabase

@@ -1,7 +1,8 @@
 import type { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { config } from '../config';
-import { db, hashKey, type ApiKeyRecord } from '../db';
+import { db, getSupabase, hashKey, type ApiKeyRecord } from '../db';
+import { isCloudflareRuntime } from '../runtime';
 
 export interface AuthenticatedRequest extends Request {
   user?: { role: string; authenticated: boolean };
@@ -15,6 +16,13 @@ export const LOGIN_MAX_ATTEMPTS = 5;
 export const LOGIN_LOCKOUT_MS = 3 * 60 * 1000; // 3 minutes
 const ATTEMPT_WINDOW_MS = 15 * 60 * 1000; // reset stale failures after 15 minutes
 const MAX_TRACKED_IPS = 10000;
+
+export class PinLockoutUnavailableError extends Error {
+  constructor(message = 'PIN lockout storage is unavailable.') {
+    super(message);
+    this.name = 'PinLockoutUnavailableError';
+  }
+}
 
 interface LockoutTracker {
   failedAttempts: number;
@@ -32,11 +40,43 @@ export interface PinLockoutStatus {
   maxAttempts: number;
 }
 
+// Local dev fallback only (when no Supabase client is configured and not on Cloudflare)
 const ipLockouts = new Map<string, LockoutTracker>();
 
 export function getClientIp(req: Request): string {
-  const raw = req.ip || req.socket.remoteAddress || 'unknown';
+  if (isCloudflareRuntime()) {
+    const cfIp = req.headers['cf-connecting-ip'];
+    const value = Array.isArray(cfIp) ? cfIp[0] : cfIp;
+    if (value && typeof value === 'string' && value.trim()) {
+      return value.trim().slice(0, 64);
+    }
+  }
+  const raw = req.ip || req.socket?.remoteAddress || 'unknown';
   return raw.replace(/^::ffff:/, '').trim() || 'unknown';
+}
+
+function buildStatus(failedAttempts: number, lockedUntilMs?: number): PinLockoutStatus {
+  const now = Date.now();
+  if (lockedUntilMs !== undefined && now < lockedUntilMs) {
+    const remainingMs = lockedUntilMs - now;
+    return {
+      locked: true,
+      remainingSeconds: Math.ceil(remainingMs / 1000),
+      remainingMinutes: Math.ceil(remainingMs / 60000),
+      lockedUntil: lockedUntilMs,
+      failedAttempts,
+      attemptsRemaining: 0,
+      maxAttempts: LOGIN_MAX_ATTEMPTS,
+    };
+  }
+  return {
+    locked: false,
+    remainingSeconds: 0,
+    remainingMinutes: 0,
+    failedAttempts,
+    attemptsRemaining: Math.max(0, LOGIN_MAX_ATTEMPTS - failedAttempts),
+    maxAttempts: LOGIN_MAX_ATTEMPTS,
+  };
 }
 
 function pruneExpiredLockouts(now: number) {
@@ -50,75 +90,34 @@ function pruneExpiredLockouts(now: number) {
   }
 }
 
-export function checkPinLockout(ip: string): PinLockoutStatus {
+function checkPinLockoutLocal(ip: string): PinLockoutStatus {
   const now = Date.now();
   const tracker = ipLockouts.get(ip);
 
-  if (!tracker) {
-    return {
-      locked: false,
-      remainingSeconds: 0,
-      remainingMinutes: 0,
-      failedAttempts: 0,
-      attemptsRemaining: LOGIN_MAX_ATTEMPTS,
-      maxAttempts: LOGIN_MAX_ATTEMPTS,
-    };
-  }
+  if (!tracker) return buildStatus(0);
 
   if (tracker.lockedUntil !== undefined) {
     if (now < tracker.lockedUntil) {
-      const remainingMs = tracker.lockedUntil - now;
-      return {
-        locked: true,
-        remainingSeconds: Math.ceil(remainingMs / 1000),
-        remainingMinutes: Math.ceil(remainingMs / 60000),
-        lockedUntil: tracker.lockedUntil,
-        failedAttempts: tracker.failedAttempts,
-        attemptsRemaining: 0,
-        maxAttempts: LOGIN_MAX_ATTEMPTS,
-      };
+      return buildStatus(tracker.failedAttempts, tracker.lockedUntil);
     }
     ipLockouts.delete(ip);
-    return {
-      locked: false,
-      remainingSeconds: 0,
-      remainingMinutes: 0,
-      failedAttempts: 0,
-      attemptsRemaining: LOGIN_MAX_ATTEMPTS,
-      maxAttempts: LOGIN_MAX_ATTEMPTS,
-    };
+    return buildStatus(0);
   }
 
   if (now - tracker.lastAttemptAt > ATTEMPT_WINDOW_MS) {
     ipLockouts.delete(ip);
-    return {
-      locked: false,
-      remainingSeconds: 0,
-      remainingMinutes: 0,
-      failedAttempts: 0,
-      attemptsRemaining: LOGIN_MAX_ATTEMPTS,
-      maxAttempts: LOGIN_MAX_ATTEMPTS,
-    };
+    return buildStatus(0);
   }
 
-  return {
-    locked: false,
-    remainingSeconds: 0,
-    remainingMinutes: 0,
-    failedAttempts: tracker.failedAttempts,
-    attemptsRemaining: Math.max(0, LOGIN_MAX_ATTEMPTS - tracker.failedAttempts),
-    maxAttempts: LOGIN_MAX_ATTEMPTS,
-  };
+  return buildStatus(tracker.failedAttempts);
 }
 
-export function recordFailedPinAttempt(ip: string): PinLockoutStatus {
+function recordFailedPinAttemptLocal(ip: string): PinLockoutStatus {
   const now = Date.now();
   pruneExpiredLockouts(now);
 
-  const current = checkPinLockout(ip);
-  if (current.locked) {
-    return current;
-  }
+  const current = checkPinLockoutLocal(ip);
+  if (current.locked) return current;
 
   const failedAttempts = current.failedAttempts + 1;
   const tracker: LockoutTracker = {
@@ -130,29 +129,68 @@ export function recordFailedPinAttempt(ip: string): PinLockoutStatus {
     tracker.lockedUntil = now + LOGIN_LOCKOUT_MS;
     ipLockouts.set(ip, tracker);
     console.warn(`[Security] IP ${ip} locked out for 3 minutes after ${LOGIN_MAX_ATTEMPTS} failed PIN attempts.`);
-    return {
-      locked: true,
-      remainingSeconds: Math.ceil(LOGIN_LOCKOUT_MS / 1000),
-      remainingMinutes: Math.ceil(LOGIN_LOCKOUT_MS / 60000),
-      lockedUntil: tracker.lockedUntil,
-      failedAttempts,
-      attemptsRemaining: 0,
-      maxAttempts: LOGIN_MAX_ATTEMPTS,
-    };
+    return buildStatus(failedAttempts, tracker.lockedUntil);
   }
 
   ipLockouts.set(ip, tracker);
-  return {
-    locked: false,
-    remainingSeconds: 0,
-    remainingMinutes: 0,
-    failedAttempts,
-    attemptsRemaining: LOGIN_MAX_ATTEMPTS - failedAttempts,
-    maxAttempts: LOGIN_MAX_ATTEMPTS,
-  };
+  return buildStatus(failedAttempts);
 }
 
-export function clearPinLockout(ip: string) {
+export async function checkPinLockout(ip: string): Promise<PinLockoutStatus> {
+  if (getSupabase()) {
+    try {
+      const row = await db.checkPinLockoutDb(ip, ATTEMPT_WINDOW_MS);
+      const lockedUntilMs = row.lockedUntil ? Date.parse(row.lockedUntil) : undefined;
+      return buildStatus(row.failedAttempts, Number.isFinite(lockedUntilMs) ? lockedUntilMs : undefined);
+    } catch (err) {
+      console.error('[Security] Persistent PIN lockout check failed:', err);
+      throw new PinLockoutUnavailableError('Unable to verify login lockout status.');
+    }
+  }
+
+  if (isCloudflareRuntime()) {
+    throw new PinLockoutUnavailableError('Persistent lockout storage is not configured.');
+  }
+
+  return checkPinLockoutLocal(ip);
+}
+
+export async function recordFailedPinAttempt(ip: string): Promise<PinLockoutStatus> {
+  if (getSupabase()) {
+    try {
+      const row = await db.recordFailedPinAttemptDb(
+        ip,
+        LOGIN_MAX_ATTEMPTS,
+        LOGIN_LOCKOUT_MS,
+        ATTEMPT_WINDOW_MS,
+      );
+      const lockedUntilMs = row.lockedUntil ? Date.parse(row.lockedUntil) : undefined;
+      if (lockedUntilMs && Date.now() < lockedUntilMs) {
+        console.warn(`[Security] IP ${ip} locked out for 3 minutes after ${LOGIN_MAX_ATTEMPTS} failed PIN attempts.`);
+      }
+      return buildStatus(row.failedAttempts, Number.isFinite(lockedUntilMs) ? lockedUntilMs : undefined);
+    } catch (err) {
+      console.error('[Security] Persistent PIN lockout update failed:', err);
+      throw new PinLockoutUnavailableError('Unable to update login lockout status.');
+    }
+  }
+
+  if (isCloudflareRuntime()) {
+    throw new PinLockoutUnavailableError('Persistent lockout storage is not configured.');
+  }
+
+  return recordFailedPinAttemptLocal(ip);
+}
+
+export async function clearPinLockout(ip: string): Promise<void> {
+  if (getSupabase()) {
+    try {
+      await db.clearPinLockoutDb(ip);
+    } catch (err) {
+      console.error('[Security] Failed to clear persistent PIN lockout:', err);
+    }
+    return;
+  }
   ipLockouts.delete(ip);
 }
 
@@ -168,7 +206,7 @@ export function requireApiKey(requiredScopes: string[] = ['all']) {
       }
     }
 
-    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const ip = getClientIp(req);
 
     if (!rawKey) {
       return res.status(401).json({

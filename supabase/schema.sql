@@ -430,6 +430,21 @@ SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
 BEGIN
+  -- Move cut-off events that exhausted max_attempts to dead_letter (never lost, never stuck)
+  UPDATE webhook_outbox
+  SET
+    status = 'dead_letter',
+    last_error = COALESCE(last_error, '') ||
+      CASE WHEN last_error IS NULL OR last_error = '' THEN '' ELSE ' | ' END ||
+      'Max attempts (' || max_attempts || ') reached (delivery interrupted before completion)',
+    error_type = 'lease_expired_max_attempts',
+    locked_by = NULL,
+    lease_expires_at = NULL,
+    updated_at = NOW()
+  WHERE status = 'processing'
+    AND lease_expires_at <= NOW()
+    AND attempts >= max_attempts;
+
   RETURN QUERY
   WITH claimable AS (
     SELECT id
@@ -437,7 +452,7 @@ BEGIN
     WHERE (
       status = 'pending'
       OR (status = 'retry_pending' AND next_retry_at <= NOW())
-      OR (status = 'processing' AND lease_expires_at <= NOW())
+      OR (status = 'processing' AND lease_expires_at <= NOW() AND attempts < max_attempts)
     )
     ORDER BY created_at ASC
     LIMIT p_batch_size
@@ -456,8 +471,8 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION rpc_claim_outbox_events(INTEGER, TEXT, INTEGER) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION rpc_claim_outbox_events(INTEGER, TEXT, INTEGER) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION rpc_claim_outbox_events(INTEGER, TEXT, INTEGER) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION rpc_claim_outbox_events(INTEGER, TEXT, INTEGER) TO service_role;
 
 -- Function 2: Atomically Save Lead and Insert Outbox Event
 CREATE OR REPLACE FUNCTION rpc_save_lead_with_outbox(
@@ -539,8 +554,8 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION rpc_save_lead_with_outbox(JSONB, JSONB) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION rpc_save_lead_with_outbox(JSONB, JSONB) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION rpc_save_lead_with_outbox(JSONB, JSONB) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION rpc_save_lead_with_outbox(JSONB, JSONB) TO service_role;
 
 -- Function 3: Atomically Soft Delete with Strict Table Whitelist
 CREATE OR REPLACE FUNCTION rpc_soft_delete_record_with_outbox(
@@ -583,8 +598,8 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION rpc_soft_delete_record_with_outbox(TEXT, TEXT, JSONB) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION rpc_soft_delete_record_with_outbox(TEXT, TEXT, JSONB) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION rpc_soft_delete_record_with_outbox(TEXT, TEXT, JSONB) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION rpc_soft_delete_record_with_outbox(TEXT, TEXT, JSONB) TO service_role;
 
 -- Function 4: Atomically Save Appointment and Insert Outbox Event
 CREATE OR REPLACE FUNCTION rpc_save_appointment_with_outbox(
@@ -663,8 +678,8 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION rpc_save_appointment_with_outbox(JSONB, JSONB) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION rpc_save_appointment_with_outbox(JSONB, JSONB) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION rpc_save_appointment_with_outbox(JSONB, JSONB) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION rpc_save_appointment_with_outbox(JSONB, JSONB) TO service_role;
 
 -- Function 5: Atomically Save Deal / Job and Insert Outbox Event
 CREATE OR REPLACE FUNCTION rpc_save_deal_with_outbox(
@@ -730,6 +745,150 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION rpc_save_deal_with_outbox(JSONB, JSONB) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION rpc_save_deal_with_outbox(JSONB, JSONB) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION rpc_save_deal_with_outbox(JSONB, JSONB) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION rpc_save_deal_with_outbox(JSONB, JSONB) TO service_role;
+
+-- ============================================================================
+-- Persistent PIN Lockout Storage & Atomic RPCs (service_role only)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS pin_lockouts (
+  ip TEXT PRIMARY KEY,
+  failed_attempts INTEGER NOT NULL DEFAULT 0,
+  last_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  locked_until TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_pin_lockouts_locked_until
+  ON pin_lockouts (locked_until)
+  WHERE locked_until IS NOT NULL;
+
+ALTER TABLE pin_lockouts ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE pin_lockouts FROM PUBLIC, anon, authenticated;
+
+CREATE OR REPLACE FUNCTION rpc_check_pin_lockout(
+  p_ip TEXT,
+  p_attempt_window_ms INTEGER DEFAULT 900000
+)
+RETURNS TABLE (
+  failed_attempts INTEGER,
+  locked_until TIMESTAMPTZ
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_row pin_lockouts%ROWTYPE;
+BEGIN
+  SELECT * INTO v_row FROM pin_lockouts WHERE ip = p_ip FOR UPDATE;
+  IF NOT FOUND THEN
+    RETURN QUERY SELECT 0, NULL::TIMESTAMPTZ;
+    RETURN;
+  END IF;
+
+  IF v_row.locked_until IS NOT NULL AND v_row.locked_until <= NOW() THEN
+    DELETE FROM pin_lockouts WHERE ip = p_ip;
+    RETURN QUERY SELECT 0, NULL::TIMESTAMPTZ;
+    RETURN;
+  END IF;
+
+  IF v_row.locked_until IS NULL
+     AND v_row.last_attempt_at < NOW() - (p_attempt_window_ms || ' milliseconds')::INTERVAL THEN
+    DELETE FROM pin_lockouts WHERE ip = p_ip;
+    RETURN QUERY SELECT 0, NULL::TIMESTAMPTZ;
+    RETURN;
+  END IF;
+
+  RETURN QUERY SELECT v_row.failed_attempts, v_row.locked_until;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION rpc_record_failed_pin_attempt(
+  p_ip TEXT,
+  p_max_attempts INTEGER DEFAULT 5,
+  p_lockout_ms INTEGER DEFAULT 180000,
+  p_attempt_window_ms INTEGER DEFAULT 900000
+)
+RETURNS TABLE (
+  failed_attempts INTEGER,
+  locked_until TIMESTAMPTZ
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_row pin_lockouts%ROWTYPE;
+  v_next_attempts INTEGER;
+  v_next_locked TIMESTAMPTZ;
+BEGIN
+  INSERT INTO pin_lockouts (ip, failed_attempts, last_attempt_at, locked_until)
+  VALUES (p_ip, 0, NOW(), NULL)
+  ON CONFLICT (ip) DO NOTHING;
+
+  SELECT * INTO v_row FROM pin_lockouts WHERE ip = p_ip FOR UPDATE;
+
+  IF v_row.locked_until IS NOT NULL AND v_row.locked_until > NOW() THEN
+    RETURN QUERY SELECT v_row.failed_attempts, v_row.locked_until;
+    RETURN;
+  END IF;
+
+  IF (v_row.locked_until IS NOT NULL AND v_row.locked_until <= NOW())
+     OR v_row.last_attempt_at < NOW() - (p_attempt_window_ms || ' milliseconds')::INTERVAL THEN
+    v_next_attempts := 1;
+  ELSE
+    v_next_attempts := v_row.failed_attempts + 1;
+  END IF;
+
+  IF v_next_attempts >= p_max_attempts THEN
+    v_next_locked := NOW() + (p_lockout_ms || ' milliseconds')::INTERVAL;
+  ELSE
+    v_next_locked := NULL;
+  END IF;
+
+  UPDATE pin_lockouts
+  SET failed_attempts = v_next_attempts,
+      last_attempt_at = NOW(),
+      locked_until = v_next_locked
+  WHERE ip = p_ip;
+
+  RETURN QUERY SELECT v_next_attempts, v_next_locked;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION rpc_clear_pin_lockout(p_ip TEXT)
+RETURNS VOID
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+  DELETE FROM pin_lockouts WHERE ip = p_ip;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION rpc_check_pin_lockout(TEXT, INTEGER) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION rpc_record_failed_pin_attempt(TEXT, INTEGER, INTEGER, INTEGER) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION rpc_clear_pin_lockout(TEXT) FROM PUBLIC, anon, authenticated;
+
+GRANT EXECUTE ON FUNCTION rpc_check_pin_lockout(TEXT, INTEGER) TO service_role;
+GRANT EXECUTE ON FUNCTION rpc_record_failed_pin_attempt(TEXT, INTEGER, INTEGER, INTEGER) TO service_role;
+GRANT EXECUTE ON FUNCTION rpc_clear_pin_lockout(TEXT) TO service_role;
+
+-- Safety sweep: lock down ALL existing public.rpc_* functions (including rpc_issue_invoice)
+DO $$
+DECLARE
+  fn RECORD;
+BEGIN
+  FOR fn IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_proc p
+    JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'public'
+      AND p.proname LIKE 'rpc\_%' ESCAPE '\'
+  LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, anon, authenticated', fn.sig);
+    EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO service_role', fn.sig);
+  END LOOP;
+END $$;
 
